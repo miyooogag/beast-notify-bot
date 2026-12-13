@@ -436,9 +436,10 @@ bot.on('text', async (ctx) => {
 
 bot.catch((error) => console.error('Bot error', error));
 
-loadState().then(() => bot.launch()).then(() => {
+loadState().then(() => {
   console.log('BEAST notify bot online');
-});
+  return bot.launch();
+}).catch((error) => console.error('Bot launch gagal', error));
 
 process.once('SIGINT', () => bot.stop('SIGINT'));
 process.once('SIGTERM', () => bot.stop('SIGTERM'));
