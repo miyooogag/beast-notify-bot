@@ -461,7 +461,7 @@ async function sendUnforwardedOrders(ctx) {
 }
 function adminOrderMarkup(id) {
   return Markup.inlineKeyboard([
-    [Markup.button.callback('📦 Kirim Barang', 'order:send:' + id)],
+    [Markup.button.callback('🔄 Dalam Proses', 'order:process:' + id)], [Markup.button.callback('📦 Kirim Barang', 'order:send:' + id)],
     [Markup.button.callback('✅ Selesai', 'order:done:' + id), Markup.button.callback('❌ Batal • Stok Ga Ada', 'order:cancel:' + id)],
   ]);
 }
@@ -742,14 +742,19 @@ bot.on('callback_query', async (ctx) => {
     await ctx.reply(orderHelpText(qty));
     return ctx.reply(blankOrderFormat(qty));
   }
-  if (data.startsWith('order:send:') || data.startsWith('order:done:') || data.startsWith('order:cancel:')) {
+  if (data.startsWith('order:process:') || data.startsWith('order:send:') || data.startsWith('order:done:') || data.startsWith('order:cancel:')) {
     if (!isOwner(ctx)) return ctx.reply('Tombol ini khusus admin.');
     const action = data.split(':')[1];
     const id = data.slice(('order:' + action + ':').length);
     const order = findOrder(id);
     if (!order) return ctx.reply('Order #' + id + ' tidak ditemukan.');
-    if (order.status !== 'baru') return ctx.reply('Order #' + id + ' statusnya sudah ' + order.status + '.');
-    if (action === 'send') {
+    if (!['baru', 'proses'].includes(order.status) || (action === 'process' && order.status === 'proses')) return ctx.reply('Order #' + id + ' statusnya sudah ' + order.status + '.');
+    if (action === 'process') { order.status = 'proses'; await saveState(); let qrSent = true; try { await bot.telegram.sendPhoto(order.buyerId, 'https://beast-store-ruddy.vercel.app/qr-dana.png', { caption: '🔄 Order #' + id + ' lagi dalam proses.' + String.fromCharCode(10) + String.fromCharCode(10) + '
+
+Produk/Tipe: ' + order.produk + String.fromCharCode(10) + '
+Jumlah order: x' + order.jumlah + String.fromCharCode(10) + String.fromCharCode(10) + '
+
+Silakan bayar pakai QR DANA ini, lalu kirim bukti pembayaran ke bot/admin ya. Terima kasih!' }); } catch (e) { qrSent = false; } return ctx.reply(qrSent ? '🔄 Order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') ditandai Dalam Proses. QR pembayaran DANA sudah dikirim ke pembeli.' : '🔄 Order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') ditandai Dalam Proses, tapi QR DANA gagal dikirim ke pembeli. Cek/kirim manual ya.'); } if (action === 'send') {
       pending.set(String(ctx.from.id), { type: 'orderSend', data: { orderId: id } });
       return ctx.reply('📦 Kirim barang buat order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') ke ' + order.nama + ' sekarang. Kirim teks account/produknya atau foto, nanti bot teruskan ke pembeli.');
     }
@@ -824,9 +829,9 @@ bot.on('callback_query', async (ctx) => {
     return ctx.reply('Welcome sudah direset.', ownerMarkup());
   }
   if (data === 'own:orders') {
-    const newOrders = (state.orders || []).filter((order) => order.status === 'baru').slice(-10);
-    if (!newOrders.length) return ctx.reply('📦 Belum ada order baru yang masuk.', ownerMarkup());
-    await ctx.reply('📦 Order masuk terakhir (' + newOrders.length + ' order status baru):');
+    const newOrders = (state.orders || []).filter((order) => order.status === 'baru' || order.status === 'proses').slice(-10);
+    if (!newOrders.length) return ctx.reply('📦 Belum ada order baru/dalam proses yang masuk.', ownerMarkup());
+    await ctx.reply('📦 Order masuk terakhir (' + newOrders.length + ' order status baru/dalam proses):');
     for (const order of newOrders) {
       await ctx.reply(adminOrderText(order), adminOrderMarkup(order.id));
       if (!order.forwarded) order.forwarded = true;
@@ -864,7 +869,7 @@ bot.on('photo', async (ctx) => {
     const order = findOrder(item.data?.orderId);
     pending.delete(String(ctx.from.id));
     if (!order) return ctx.reply('Ordernya tidak ditemukan.');
-    if (order.status !== 'baru') return ctx.reply('Order #' + order.id + ' statusnya sudah ' + order.status + '.');
+    if (order.status !== 'baru' && order.status !== 'proses') return ctx.reply('Order #' + order.id + ' statusnya sudah ' + order.status + '.');
     const caption = ctx.message.caption || '';
     try {
       await bot.telegram.sendPhoto(order.buyerId, ctx.message.photo.at(-1).file_id, { caption: '📦 Barang order #' + order.id + ' (' + order.produk + ' x' + order.jumlah + ')' + (caption ? '\n\n' + caption : '') + '\n\nTerima kasih sudah order di BEAST STORE 🙏' });
@@ -900,7 +905,7 @@ bot.on('text', async (ctx) => {
       const order = findOrder(item.data?.orderId);
       pending.delete(String(ctx.from.id));
       if (!order) return ctx.reply('Ordernya tidak ditemukan.');
-      if (order.status !== 'baru') return ctx.reply('Order #' + order.id + ' statusnya sudah ' + order.status + '.');
+      if (order.status !== 'baru' && order.status !== 'proses') return ctx.reply('Order #' + order.id + ' statusnya sudah ' + order.status + '.');
       try {
         await bot.telegram.sendMessage(order.buyerId, '📦 Barang order #' + order.id + ' (' + order.produk + ' x' + order.jumlah + '):\n\n' + text + '\n\nTerima kasih sudah order di BEAST STORE 🙏');
       } catch {
