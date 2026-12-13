@@ -349,20 +349,19 @@ async function memberCard(member) {
     <rect x="70" y="58" width="1060" height="520" rx="34" fill="url(#card)"/>
     <rect x="70" y="58" width="1060" height="520" rx="34" fill="none" stroke="#7f1d2d" stroke-width="4"/>
     <rect x="112" y="112" width="250" height="300" rx="18" fill="#ddd2bf"/>
-    <text x="237" y="305" text-anchor="middle" font-family="DejaVu Sans, sans-serif" font-size="92" font-weight="900" fill="#7f1d2d">${escapeXml((member.first_name || 'B').slice(0, 1).toUpperCase())}</text>
+    <text x="237" y="275" text-anchor="middle" font-family="DejaVu Sans, sans-serif" font-size="92" font-weight="900" fill="#7f1d2d">${escapeXml((member.first_name || 'B').slice(0, 1).toUpperCase())}</text>
     <rect x="112" y="112" width="250" height="300" rx="18" fill="none" stroke="#7f1d2d" stroke-width="4"/>
     <text x="410" y="145" font-family="DejaVu Sans, sans-serif" font-size="54" font-weight="900" letter-spacing="3" fill="#58111e">BEAST STORE</text>
     <text x="412" y="188" font-family="DejaVu Sans, sans-serif" font-size="27" letter-spacing="8" fill="#7f1d2d">BEAST STORE MEMBER</text>
-    <text x="410" y="245" font-family="DejaVu Sans, sans-serif" font-size="40" font-weight="900" fill="#161616">Selamat Datang, ${name}!</text>
     <line x1="410" y1="215" x2="1060" y2="215" stroke="#7f1d2d" stroke-width="3"/>
-    <text x="410" y="305" font-family="DejaVu Sans, sans-serif" font-size="28" fill="#555">Name</text>
-    <text x="560" y="305" font-family="DejaVu Sans, sans-serif" font-size="34" font-weight="700" fill="#161616">${name}</text>
-    <text x="410" y="358" font-family="DejaVu Sans, sans-serif" font-size="28" fill="#555">Username</text>
-    <text x="560" y="358" font-family="DejaVu Sans, sans-serif" font-size="32" fill="#161616">${username}</text>
-    <text x="410" y="411" font-family="DejaVu Sans, sans-serif" font-size="28" fill="#555">Member ID</text>
-    <text x="560" y="411" font-family="DejaVu Sans, sans-serif" font-size="32" fill="#161616">${memberId}</text>
-    <text x="410" y="464" font-family="DejaVu Sans, sans-serif" font-size="28" fill="#555">Joined</text>
-    <text x="560" y="464" font-family="DejaVu Sans, sans-serif" font-size="32" fill="#161616">${escapeXml(joined)}</text>
+    <text x="410" y="275" font-family="DejaVu Sans, sans-serif" font-size="28" fill="#555">Name</text>
+    <text x="610" y="275" font-family="DejaVu Sans, sans-serif" font-size="34" font-weight="700" fill="#161616">${name}</text>
+    <text x="410" y="335" font-family="DejaVu Sans, sans-serif" font-size="28" fill="#555">Username</text>
+    <text x="610" y="335" font-family="DejaVu Sans, sans-serif" font-size="32" fill="#161616">${username}</text>
+    <text x="410" y="395" font-family="DejaVu Sans, sans-serif" font-size="28" fill="#555">Member ID</text>
+    <text x="610" y="395" font-family="DejaVu Sans, sans-serif" font-size="32" fill="#161616">${memberId}</text>
+    <text x="410" y="450" font-family="DejaVu Sans, sans-serif" font-size="28" fill="#555">Joined</text>
+    <text x="610" y="450" font-family="DejaVu Sans, sans-serif" font-size="32" fill="#161616">${escapeXml(joined)}</text>
     <rect x="70" y="468" width="1060" height="42" fill="#58111e"/>
     <text x="600" y="497" text-anchor="middle" font-family="DejaVu Sans, sans-serif" font-size="22" letter-spacing="3" fill="#fff">VERIFIED MEMBER • BEAST STORE</text>
     ${bars}
