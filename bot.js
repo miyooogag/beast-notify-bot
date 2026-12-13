@@ -355,7 +355,7 @@ async function memberCard(member) {
     <text x="412" y="188" font-family="DejaVu Sans, sans-serif" font-size="27" letter-spacing="8" fill="#7f1d2d">BEAST STORE MEMBER</text>
     <line x1="410" y1="215" x2="1060" y2="215" stroke="#7f1d2d" stroke-width="3"/>
     <text x="410" y="275" font-family="DejaVu Sans, sans-serif" font-size="28" fill="#555">Name</text>
-    <text x="610" y="275" font-family="DejaVu Sans, sans-serif" font-size="34" font-weight="700" fill="#161616">${name}</text>
+    <text x="610" y="275" font-family="DejaVu Sans, sans-serif" font-size="32" fill="#161616">${name}</text>
     <text x="410" y="335" font-family="DejaVu Sans, sans-serif" font-size="28" fill="#555">Username</text>
     <text x="610" y="335" font-family="DejaVu Sans, sans-serif" font-size="32" fill="#161616">${username}</text>
     <text x="410" y="395" font-family="DejaVu Sans, sans-serif" font-size="28" fill="#555">Member ID</text>
