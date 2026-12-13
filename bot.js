@@ -41,6 +41,7 @@ let state = {
   welcomeText: DEFAULT_WELCOME,
   welcomePhoto: '',
   groups: {}, // chatId -> title
+  pricelist: {}, // kategori -> teks pricelist yang diisi owner sendiri
 };
 const pending = new Map(); // ownerId -> {type, data}
 
@@ -59,7 +60,7 @@ async function loadState() {
       .maybeSingle();
     if (data?.description) {
       const parsed = JSON.parse(data.description);
-      state = { ...state, ...parsed, groups: parsed.groups || {} };
+      state = { ...state, ...parsed, groups: parsed.groups || {}, pricelist: parsed.pricelist || {} };
     }
   } catch (error) {
     console.error('loadState gagal', error.message);
@@ -179,6 +180,7 @@ async function getCatalog() {
 }
 
 function productText(product) {
+  if (product.customText) return `⚡━━━ PRICELIST ${product.name.toUpperCase()} ━━━⚡\n\n${product.customText}`;
   const lines = [`⚡ ${product.name.toUpperCase()} ⚡`, ''];
   if (product.variants.length) {
     for (const variant of product.variants) {
@@ -204,14 +206,34 @@ function categoryText(category, products) {
   return lines.join('\n').trim();
 }
 
-function pricelistMarkup(products) {
-  const categories = [...new Set(products.map((product) => categoryOf(product.name)))];
+function pricelistCategories() {
+  return Object.keys(state.pricelist || {});
+}
+
+function pricelistMarkup() {
+  const categories = pricelistCategories();
   const rows = [];
   for (let i = 0; i < categories.length; i += 2) {
     rows.push(categories.slice(i, i + 2).map((category) =>
       Markup.button.callback(`⚡ ${category}`, `pl:${category}`)));
   }
   rows.push([Markup.button.url('🛒 Buka Web BEAST STORE', STORE_URL)]);
+  return Markup.inlineKeyboard(rows);
+}
+
+function pricelistMenuText() {
+  if (!pricelistCategories().length) return '⚡━━━ PRICELIST BEAST STORE ━━━⚡\nPricelist lagi disiapkan admin, tanya stock langsung ke admin ya.';
+  return '⚡━━━ PRICELIST BEAST STORE ━━━⚡\nPilih kategori:';
+}
+
+function ownerPricelistMarkup() {
+  const rows = pricelistCategories().map((category) => [
+    Markup.button.callback(`✏️ ${category}`, `own:pl-edit:${category}`),
+    Markup.button.callback('🗑️ Hapus', `own:pl-del:${category}`),
+  ]);
+  rows.push([Markup.button.callback('➕ Kategori Baru', 'own:pl-new')]);
+  if (pricelistCategories().length) rows.push([Markup.button.callback('🗑️ Hapus Semua Pricelist', 'own:pl-clear')]);
+  rows.push([Markup.button.callback('⬅️ Panel Owner', 'own:menu')]);
   return Markup.inlineKeyboard(rows);
 }
 
@@ -242,16 +264,18 @@ const ALIASES = [
 ];
 
 async function findProduct(keyword) {
-  const products = await getCatalog();
   const clean = keyword.trim().toLowerCase();
+  const terms = [clean];
   for (const [alias, pattern] of ALIASES) {
-    if (alias.test(clean)) {
-      const found = products.find((product) => pattern.test(product.name));
-      if (found) return found;
+    if (alias.test(clean)) terms.push(pattern.source.replace(/\\/g, ''));
+  }
+  for (const [category, text] of Object.entries(state.pricelist || {})) {
+    const haystack = `${category}\n${text}`.toLowerCase();
+    if (terms.some((term) => term && haystack.includes(term.split('|')[0]))) {
+      return { name: category, customText: text, variants: [] };
     }
   }
-  return products.find((product) => product.name.toLowerCase() === clean)
-    || products.find((product) => product.name.toLowerCase().includes(clean));
+  return null;
 }
 
 function mainMarkup(ctx) {
@@ -269,6 +293,7 @@ function ownerMarkup() {
     [Markup.button.callback('✏️ Ganti Teks Welcome', 'own:welcome-text'), Markup.button.callback('🖼️ Ganti Foto Welcome', 'own:welcome-photo')],
     [Markup.button.callback('👁️ Preview Welcome', 'own:welcome-preview'), Markup.button.callback('↩️ Reset Welcome', 'own:welcome-reset')],
     [Markup.button.callback('📢 Kirim Pemberitahuan', 'own:broadcast')],
+    [Markup.button.callback('🧾 Edit Pricelist', 'own:pl-menu')],
     [Markup.button.callback('⚡ Pricelist', 'pl:menu')],
   ]);
 }
@@ -396,8 +421,7 @@ bot.command(['pricelist', 'harga', 'price'], async (ctx) => {
     const product = await findProduct(arg);
     if (product) return ctx.reply(productText(product), mainMarkup(ctx));
   }
-  const products = await getCatalog();
-  return ctx.reply('⚡━━━ PRICELIST BEAST STORE ━━━⚡\nPilih kategori:', pricelistMarkup(products));
+  return ctx.reply(pricelistMenuText(), pricelistMarkup());
 });
 
 bot.command('owner', async (ctx) => {
@@ -436,18 +460,41 @@ bot.on('callback_query', async (ctx) => {
   await ctx.answerCbQuery().catch(() => {});
 
   if (data === 'pl:menu') {
-    const products = await getCatalog();
-    return ctx.reply('⚡━━━ PRICELIST BEAST STORE ━━━⚡\nPilih kategori:', pricelistMarkup(products));
+    return ctx.reply(pricelistMenuText(), pricelistMarkup());
   }
   if (data.startsWith('pl:')) {
     const category = data.slice(3);
-    const products = (await getCatalog()).filter((product) => categoryOf(product.name) === category);
-    if (!products.length) return ctx.reply('Kategori ini lagi kosong.');
-    return ctx.reply(categoryText(category, products), mainMarkup(ctx));
+    const text = (state.pricelist || {})[category];
+    if (!text) return ctx.reply('Kategori ini lagi kosong.');
+    return ctx.reply(`⚡━━━ PRICELIST ${category.toUpperCase()} ━━━⚡\n\n${text}`, mainMarkup(ctx));
   }
 
   if (!isOwner(ctx)) return;
   if (data === 'own:menu') return ctx.reply('👑 PANEL OWNER BEAST STORE', ownerMarkup());
+  if (data === 'own:pl-menu') {
+    const cats = pricelistCategories();
+    return ctx.reply(cats.length ? `🧾 EDIT PRICELIST\nKategori sekarang: ${cats.join(', ')}\n\nTekan ✏️ buat ganti isi pricelist kategori itu, atau ➕ Kategori Baru buat bikin kategori baru.` : '🧾 EDIT PRICELIST\nPricelist masih kosong. Tekan ➕ Kategori Baru, tulis nama kategorinya, terus tulis pricelistnya.', ownerPricelistMarkup());
+  }
+  if (data === 'own:pl-new') {
+    pending.set(String(ctx.from.id), { type: 'plCategory' });
+    return ctx.reply('Tulis nama kategori baru. Contoh: Streaming');
+  }
+  if (data.startsWith('own:pl-edit:')) {
+    const category = data.slice('own:pl-edit:'.length);
+    pending.set(String(ctx.from.id), { type: 'plText', data: { category } });
+    return ctx.reply(`Kirim pricelist baru buat kategori ${category}. Tulis bebas, contoh:\n\n★ CapCut Pro\n◆ sharing 7d — Rp7.000\n◆ privat 7d — Rp10.000`);
+  }
+  if (data.startsWith('own:pl-del:')) {
+    const category = data.slice('own:pl-del:'.length);
+    delete state.pricelist[category];
+    await saveState();
+    return ctx.reply(`🗑️ Kategori ${category} sudah dihapus.`, ownerPricelistMarkup());
+  }
+  if (data === 'own:pl-clear') {
+    state.pricelist = {};
+    await saveState();
+    return ctx.reply('🗑️ Semua pricelist sudah dihapus. Tekan ➕ Kategori Baru buat isi lagi.', ownerPricelistMarkup());
+  }
   if (data === 'own:welcome-toggle') {
     state.welcomeEnabled = !state.welcomeEnabled;
     await saveState();
@@ -517,6 +564,17 @@ bot.on('text', async (ctx) => {
       pending.delete(String(ctx.from.id));
       await saveState();
       return ctx.reply('✏️ Teks welcome sudah diganti.', ownerMarkup());
+    }
+    if (item.type === 'plCategory') {
+      const category = text.slice(0, 40);
+      pending.set(String(ctx.from.id), { type: 'plText', data: { category } });
+      return ctx.reply(`Kategori: ${category}\n\nSekarang kirim pricelistnya. Tulis bebas, contoh:\n\n★ CapCut Pro\n◆ sharing 7d — Rp7.000\n◆ privat 7d — Rp10.000`);
+    }
+    if (item.type === 'plText') {
+      state.pricelist[item.data.category] = text;
+      pending.delete(String(ctx.from.id));
+      await saveState();
+      return ctx.reply(`✅ Pricelist kategori ${item.data.category} sudah disimpan.`, ownerPricelistMarkup());
     }
     if (item.type === 'broadcast') {
       pending.set(String(ctx.from.id), { type: 'broadcastConfirm', data: { text } });
