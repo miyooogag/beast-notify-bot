@@ -440,10 +440,10 @@ bot.command(['admin', 'panggiladmin', 'max'], async (ctx) => {
 });
 
 bot.command('owner', async (ctx) => {
-  if (!isOwner(ctx)) return ctx.reply('Panel owner khusus owner BEAST STORE ya.');
+  if (!isOwner(ctx)) return; // panel owner disembunyikan dari orang lain
   if (!isPrivate(ctx)) {
     await bot.telegram.sendMessage(ctx.from.id, '👑 PANEL OWNER BEAST STORE', ownerMarkup()).catch(() => {});
-    return ctx.reply('Panel owner aku kirim ke chat pribadi ya.');
+    return;
   }
   return ctx.reply('👑 PANEL OWNER BEAST STORE', ownerMarkup());
 });
