@@ -749,12 +749,12 @@ bot.on('callback_query', async (ctx) => {
     const order = findOrder(id);
     if (!order) return ctx.reply('Order #' + id + ' tidak ditemukan.');
     if (!['baru', 'proses'].includes(order.status) || (action === 'process' && order.status === 'proses')) return ctx.reply('Order #' + id + ' statusnya sudah ' + order.status + '.');
-    if (action === 'process') { order.status = 'proses'; await saveState(); let qrSent = true; try { await bot.telegram.sendPhoto(order.buyerId, 'https://beast-store-ruddy.vercel.app/qr-dana.png', { caption: '🔄 Order #' + id + ' lagi dalam proses.' + String.fromCharCode(10) + String.fromCharCode(10) + '
+    if (action === 'process') { order.status = 'proses'; await saveState(); let qrSent = true; try { await bot.telegram.sendPhoto(order.buyerId, 'https://beast-store-ruddy.vercel.app/qr-dana.png', { caption: '🔄 Order #' + id + ' lagi dalam proses.' + String.fromCharCode(10) + String.fromCharCode(10) +
 
-Produk/Tipe: ' + order.produk + String.fromCharCode(10) + '
-Jumlah order: x' + order.jumlah + String.fromCharCode(10) + String.fromCharCode(10) + '
+'Produk/Tipe: ' + order.produk + String.fromCharCode(10) +
+'Jumlah order: x' + order.jumlah + String.fromCharCode(10) + String.fromCharCode(10) +
 
-Silakan bayar pakai QR DANA ini, lalu kirim bukti pembayaran ke bot/admin ya. Terima kasih!' }); } catch (e) { qrSent = false; } return ctx.reply(qrSent ? '🔄 Order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') ditandai Dalam Proses. QR pembayaran DANA sudah dikirim ke pembeli.' : '🔄 Order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') ditandai Dalam Proses, tapi QR DANA gagal dikirim ke pembeli. Cek/kirim manual ya.'); } if (action === 'send') {
+'Silakan bayar pakai QR DANA ini, lalu kirim bukti pembayaran ke bot/admin ya. Terima kasih!' }); } catch (e) { qrSent = false; } return ctx.reply(qrSent ? '🔄 Order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') ditandai Dalam Proses. QR pembayaran DANA sudah dikirim ke pembeli.' : '🔄 Order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') ditandai Dalam Proses, tapi QR DANA gagal dikirim ke pembeli. Cek/kirim manual ya.'); } if (action === 'send') {
       pending.set(String(ctx.from.id), { type: 'orderSend', data: { orderId: id } });
       return ctx.reply('📦 Kirim barang buat order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') ke ' + order.nama + ' sekarang. Kirim teks account/produknya atau foto, nanti bot teruskan ke pembeli.');
     }
