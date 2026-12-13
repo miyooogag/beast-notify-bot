@@ -1,0 +1,444 @@
+const crypto = require('crypto');
+const { Telegraf, Markup } = require('telegraf');
+const { createClient } = require('@supabase/supabase-js');
+
+const token = process.env.TELEGRAM_BOT_TOKEN;
+if (!token) {
+  console.error('TELEGRAM_BOT_TOKEN belum diisi');
+  process.exit(1);
+}
+
+const ADMIN_USERNAME = (process.env.ADMIN_TELEGRAM_USERNAME || 'Miyoooo7b').replace(/^@/, '').toLowerCase();
+const ADMIN_ID = process.env.ADMIN_TELEGRAM_ID ? String(process.env.ADMIN_TELEGRAM_ID) : '';
+const STORE_URL = process.env.STORE_URL || 'https://beast-store-ruddy.vercel.app';
+
+const supabase = process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
+  ? createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
+  : null;
+
+const bot = new Telegraf(token);
+
+const DEFAULT_WELCOME = [
+  '⚡━━━ SELAMAT DATANG DI BEAST STORE ━━━⚡',
+  '',
+  'Halo {name}, selamat datang di grup BEAST STORE 🔥',
+  'Di sini kamu bisa lihat pricelist APK premium, tanya stock, dan order langsung ke admin.',
+  '',
+  'Ketik nama produk buat lihat harga, contoh: am, capcut, canva, neflix, disney, yt',
+  'Atau tekan tombol Pricelist di bawah.',
+  '',
+  '★ Tanyakan stock sebelum order',
+  '★ Order wajib sabar, jangan rush admin',
+  '★ Pembayaran DANA',
+  '★ Wajib screenshot done',
+  '',
+  '⚔ GAS ORDER, NO RIBET ⚔',
+].join('\n');
+
+let state = {
+  welcomeEnabled: true,
+  welcomeText: DEFAULT_WELCOME,
+  welcomePhoto: '',
+  groups: {}, // chatId -> title
+};
+const pending = new Map(); // ownerId -> {type, data}
+
+function stateRowId() {
+  const hex = crypto.createHash('sha256').update('beast-notify-bot-state').digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+async function loadState() {
+  if (!supabase) return;
+  try {
+    const { data } = await supabase
+      .from('beast_products')
+      .select('description')
+      .eq('id', stateRowId())
+      .maybeSingle();
+    if (data?.description) {
+      const parsed = JSON.parse(data.description);
+      state = { ...state, ...parsed, groups: parsed.groups || {} };
+    }
+  } catch (error) {
+    console.error('loadState gagal', error.message);
+  }
+}
+
+async function saveState() {
+  if (!supabase) return;
+  try {
+    await supabase.from('beast_products').upsert({
+      id: stateRowId(),
+      name: '__bot__:beast-notify',
+      price: null,
+      description: JSON.stringify(state),
+      image_url: null,
+      sort_order: 9997,
+      active: false,
+      updated_at: new Date().toISOString(),
+    }, { onConflict: 'id' });
+  } catch (error) {
+    console.error('saveState gagal', error.message);
+  }
+}
+
+function isOwner(ctx) {
+  if (!ctx.from) return false;
+  if (ADMIN_ID && String(ctx.from.id) === ADMIN_ID) return true;
+  return (ctx.from.username || '').toLowerCase() === ADMIN_USERNAME;
+}
+
+function isPrivate(ctx) {
+  return ctx.chat?.type === 'private';
+}
+
+function rememberGroup(ctx) {
+  if (!ctx.chat || ctx.chat.type === 'private') return;
+  const id = String(ctx.chat.id);
+  const title = ctx.chat.title || ctx.chat.username || id;
+  if (state.groups[id] !== title) {
+    state.groups[id] = title;
+    saveState();
+  }
+}
+
+function rupiah(value) {
+  if (value === null || value === undefined) return 'Tanya admin';
+  return `Rp${Number(value).toLocaleString('id-ID')}`;
+}
+
+const CATEGORIES = [
+  ['Streaming', /neflix|netflix|disney|prime|hbo|iqiyi|viu|loklok|wetv|vidio|youtube|youku|bstation/i],
+  ['Editing', /capcut|alight|picsart|canva/i],
+  ['Musik', /apple music|spotify/i],
+  ['Belajar', /duolingo/i],
+  ['AI', /chatgpt|gpt/i],
+  ['Jasa', /jasa/i],
+];
+
+function categoryOf(name) {
+  for (const [category, pattern] of CATEGORIES) {
+    if (pattern.test(name)) return category;
+  }
+  return 'Lainnya';
+}
+
+let catalogCache = { at: 0, products: [] };
+
+async function getCatalog() {
+  if (Date.now() - catalogCache.at < 60_000 && catalogCache.products.length) {
+    return catalogCache.products;
+  }
+  if (!supabase) return catalogCache.products;
+  const { data: products, error } = await supabase
+    .from('beast_products')
+    .select('id,name,description,sort_order,active')
+    .eq('active', true)
+    .order('sort_order', { ascending: true });
+  if (error || !products) return catalogCache.products;
+  const visible = products.filter((product) => !product.name.startsWith('__'));
+  const { data: variants } = await supabase
+    .from('beast_product_variants')
+    .select('id,product_id,name,price,sort_order,active')
+    .eq('active', true);
+  const byProduct = new Map();
+  for (const variant of variants || []) {
+    if (!byProduct.has(variant.product_id)) byProduct.set(variant.product_id, []);
+    byProduct.get(variant.product_id).push(variant);
+  }
+  const result = visible.map((product) => ({
+    ...product,
+    variants: (byProduct.get(product.id) || []).sort(
+      (a, b) => (a.price ?? Number.MAX_SAFE_INTEGER) - (b.price ?? Number.MAX_SAFE_INTEGER),
+    ),
+  }));
+  catalogCache = { at: Date.now(), products: result };
+  return result;
+}
+
+function productText(product) {
+  const lines = [`⚡ ${product.name.toUpperCase()} ⚡`, ''];
+  if (product.variants.length) {
+    for (const variant of product.variants) {
+      lines.push(`◆ ${variant.name} — ${rupiah(variant.price)}`);
+    }
+  } else {
+    lines.push(`◆ ${rupiah(product.price)}`);
+  }
+  lines.push('', 'Tanyakan stock dulu sebelum order ya.', `Order: ${STORE_URL}`);
+  return lines.join('\n');
+}
+
+function categoryText(category, products) {
+  const lines = [`⚡━━━ PRICELIST ${category.toUpperCase()} ━━━⚡`, ''];
+  for (const product of products) {
+    lines.push(`★ ${product.name}`);
+    for (const variant of product.variants) {
+      lines.push(`◆ ${variant.name} — ${rupiah(variant.price)}`);
+    }
+    lines.push('');
+  }
+  lines.push('Tanyakan stock dulu sebelum order ya.', `Order: ${STORE_URL}`);
+  return lines.join('\n').trim();
+}
+
+function pricelistMarkup(products) {
+  const categories = [...new Set(products.map((product) => categoryOf(product.name)))];
+  const rows = [];
+  for (let i = 0; i < categories.length; i += 2) {
+    rows.push(categories.slice(i, i + 2).map((category) =>
+      Markup.button.callback(`⚡ ${category}`, `pl:${category}`)));
+  }
+  rows.push([Markup.button.url('🛒 Buka Web BEAST STORE', STORE_URL)]);
+  return Markup.inlineKeyboard(rows);
+}
+
+const ALIASES = [
+  [/^(am|alightmotion|alightmation|alight motion)$/i, /alight/i],
+  [/^(capcut|cc)$/i, /capcut/i],
+  [/^(canva)$/i, /canva/i],
+  [/^(neflix|netflix|nf)$/i, /neflix|netflix/i],
+  [/^(disney|disney\+|disneyplus)$/i, /disney/i],
+  [/^(yt|youtube|youtube premium|yt premium)$/i, /youtube/i],
+  [/^(apple music|applemusic|amusic)$/i, /apple music/i],
+  [/^(duolingo|duo)$/i, /duolingo/i],
+  [/^(chatgpt|gpt|ai)$/i, /chatgpt/i],
+  [/^(viu)$/i, /viu/i],
+  [/^(wetv)$/i, /wetv/i],
+  [/^(iqiyi)$/i, /iqiyi/i],
+  [/^(hbo)$/i, /hbo/i],
+  [/^(prime|prime video)$/i, /prime/i],
+  [/^(bstation|bilibili)$/i, /bstation/i],
+  [/^(loklok)$/i, /loklok/i],
+  [/^(vidio)$/i, /vidio/i],
+  [/^(youku)$/i, /youku/i],
+  [/^(picsart)$/i, /picsart/i],
+  [/^(getcontact|get contact)$/i, /getcontact/i],
+  [/^(menu qr|menuqr)$/i, /menu qr/i],
+  [/^(jasa web|web toko)$/i, /jasa web/i],
+  [/^(link in bio|linkinbio)$/i, /link in bio/i],
+];
+
+async function findProduct(keyword) {
+  const products = await getCatalog();
+  const clean = keyword.trim().toLowerCase();
+  for (const [alias, pattern] of ALIASES) {
+    if (alias.test(clean)) {
+      const found = products.find((product) => pattern.test(product.name));
+      if (found) return found;
+    }
+  }
+  return products.find((product) => product.name.toLowerCase() === clean)
+    || products.find((product) => product.name.toLowerCase().includes(clean));
+}
+
+function mainMarkup(ctx) {
+  const rows = [
+    [Markup.button.callback('⚡ Pricelist', 'pl:menu')],
+    [Markup.button.url('🛒 Buka Web BEAST STORE', STORE_URL)],
+  ];
+  if (isOwner(ctx)) rows.push([Markup.button.callback('👑 Panel Owner', 'own:menu')]);
+  return Markup.inlineKeyboard(rows);
+}
+
+function ownerMarkup() {
+  return Markup.inlineKeyboard([
+    [Markup.button.callback(state.welcomeEnabled ? '🟢 Welcome: ON' : '🔴 Welcome: OFF', 'own:welcome-toggle')],
+    [Markup.button.callback('✏️ Ganti Teks Welcome', 'own:welcome-text'), Markup.button.callback('🖼️ Ganti Foto Welcome', 'own:welcome-photo')],
+    [Markup.button.callback('👁️ Preview Welcome', 'own:welcome-preview'), Markup.button.callback('↩️ Reset Welcome', 'own:welcome-reset')],
+    [Markup.button.callback('📢 Kirim Pemberitahuan', 'own:broadcast')],
+    [Markup.button.callback('⚡ Pricelist', 'pl:menu')],
+  ]);
+}
+
+async function sendWelcome(ctx, member) {
+  if (!state.welcomeEnabled) return;
+  const name = member.first_name || member.username || 'kak';
+  const text = state.welcomeText.replaceAll('{name}', name);
+  const markup = Markup.inlineKeyboard([
+    [Markup.button.callback('⚡ Pricelist', 'pl:menu')],
+    [Markup.button.url('🛒 Buka Web BEAST STORE', STORE_URL)],
+  ]);
+  let photo = state.welcomePhoto;
+  if (!photo) {
+    try {
+      const photos = await bot.telegram.getUserProfilePhotos(member.id, 0, 1);
+      photo = photos.photos?.[0]?.at(-1)?.file_id || '';
+    } catch {}
+  }
+  if (photo) {
+    await ctx.replyWithPhoto(photo, { caption: text.slice(0, 1024), ...markup }).catch(() => ctx.reply(text, markup));
+  } else {
+    await ctx.reply(text, markup);
+  }
+}
+
+bot.start(async (ctx) => {
+  rememberGroup(ctx);
+  await ctx.reply([
+    '⚡━━━ BEAST STORE ━━━⚡',
+    '',
+    'Halo, ini bot pemberitahuan + pricelist BEAST STORE.',
+    'Ketik nama produk buat lihat harga langsung, contoh: am, capcut, canva, neflix, disney, yt',
+    '',
+    'Atau tekan tombol Pricelist di bawah.',
+  ].join('\n'), mainMarkup(ctx));
+});
+
+bot.command(['menu', 'help'], async (ctx) => {
+  rememberGroup(ctx);
+  await ctx.reply('⚡ BEAST STORE ⚡\nKetik nama produk atau tekan Pricelist.', mainMarkup(ctx));
+});
+
+bot.command(['pricelist', 'harga', 'price'], async (ctx) => {
+  rememberGroup(ctx);
+  const arg = ctx.message.text.replace(/^\/\w+(@\S+)?\s*/i, '').trim();
+  if (arg) {
+    const product = await findProduct(arg);
+    if (product) return ctx.reply(productText(product), mainMarkup(ctx));
+  }
+  const products = await getCatalog();
+  return ctx.reply('⚡━━━ PRICELIST BEAST STORE ━━━⚡\nPilih kategori:', pricelistMarkup(products));
+});
+
+bot.command('owner', async (ctx) => {
+  if (!isOwner(ctx)) return ctx.reply('Panel owner khusus owner BEAST STORE ya.');
+  if (!isPrivate(ctx)) {
+    await bot.telegram.sendMessage(ctx.from.id, '👑 PANEL OWNER BEAST STORE', ownerMarkup()).catch(() => {});
+    return ctx.reply('Panel owner aku kirim ke chat pribadi ya.');
+  }
+  return ctx.reply('👑 PANEL OWNER BEAST STORE', ownerMarkup());
+});
+
+bot.command(['broadcast', 'notify', 'pengumuman'], async (ctx) => {
+  if (!isOwner(ctx)) return;
+  if (!isPrivate(ctx)) return ctx.reply('Kirim pemberitahuan lewat chat pribadi bot ya.');
+  const arg = ctx.message.text.replace(/^\/\w+(@\S+)?\s*/i, '').trim();
+  if (!arg) {
+    pending.set(String(ctx.from.id), { type: 'broadcast' });
+    return ctx.reply(`📢 Kirim teks pemberitahuan yang mau disebar ke ${Object.keys(state.groups).length} grup.`);
+  }
+  pending.set(String(ctx.from.id), { type: 'broadcastConfirm', data: { text: arg } });
+  return ctx.reply(`📢 Preview pemberitahuan ke ${Object.keys(state.groups).length} grup:\n\n${arg}\n\nKirim sekarang?`,
+    Markup.inlineKeyboard([[Markup.button.callback('✅ Kirim', 'own:broadcast-send'), Markup.button.callback('❌ Batal', 'own:cancel')]]));
+});
+
+bot.on('new_chat_members', async (ctx) => {
+  rememberGroup(ctx);
+  for (const member of ctx.message.new_chat_members) {
+    if (member.is_bot) continue;
+    await sendWelcome(ctx, member);
+  }
+});
+
+bot.on('callback_query', async (ctx) => {
+  rememberGroup(ctx);
+  const data = ctx.callbackQuery.data || '';
+  await ctx.answerCbQuery().catch(() => {});
+
+  if (data === 'pl:menu') {
+    const products = await getCatalog();
+    return ctx.reply('⚡━━━ PRICELIST BEAST STORE ━━━⚡\nPilih kategori:', pricelistMarkup(products));
+  }
+  if (data.startsWith('pl:')) {
+    const category = data.slice(3);
+    const products = (await getCatalog()).filter((product) => categoryOf(product.name) === category);
+    if (!products.length) return ctx.reply('Kategori ini lagi kosong.');
+    return ctx.reply(categoryText(category, products), mainMarkup(ctx));
+  }
+
+  if (!isOwner(ctx)) return;
+  if (data === 'own:menu') return ctx.reply('👑 PANEL OWNER BEAST STORE', ownerMarkup());
+  if (data === 'own:welcome-toggle') {
+    state.welcomeEnabled = !state.welcomeEnabled;
+    await saveState();
+    return ctx.reply(`Welcome sekarang ${state.welcomeEnabled ? 'ON' : 'OFF'}.`, ownerMarkup());
+  }
+  if (data === 'own:welcome-text') {
+    pending.set(String(ctx.from.id), { type: 'welcomeText' });
+    return ctx.reply('Kirim teks welcome baru. Pakai {name} buat nama anggota baru.');
+  }
+  if (data === 'own:welcome-photo') {
+    pending.set(String(ctx.from.id), { type: 'welcomePhoto' });
+    return ctx.reply('Kirim foto welcome baru.');
+  }
+  if (data === 'own:welcome-preview') {
+    return sendWelcome(ctx, ctx.from);
+  }
+  if (data === 'own:welcome-reset') {
+    state.welcomeText = DEFAULT_WELCOME;
+    state.welcomePhoto = '';
+    state.welcomeEnabled = true;
+    await saveState();
+    return ctx.reply('Welcome sudah direset.', ownerMarkup());
+  }
+  if (data === 'own:broadcast') {
+    pending.set(String(ctx.from.id), { type: 'broadcast' });
+    return ctx.reply(`📢 Kirim teks pemberitahuan yang mau disebar ke ${Object.keys(state.groups).length} grup.`);
+  }
+  if (data === 'own:broadcast-send') {
+    const item = pending.get(String(ctx.from.id));
+    if (!item?.data?.text) return ctx.reply('Pemberitahuannya sudah kedaluwarsa, buat lagi ya.');
+    pending.delete(String(ctx.from.id));
+    let ok = 0;
+    for (const chatId of Object.keys(state.groups)) {
+      try {
+        await bot.telegram.sendMessage(chatId, item.data.text);
+        ok++;
+      } catch {}
+    }
+    return ctx.reply(`✅ Pemberitahuan terkirim ke ${ok} grup.`, ownerMarkup());
+  }
+  if (data === 'own:cancel') {
+    pending.delete(String(ctx.from.id));
+    return ctx.reply('Dibatalkan.', ownerMarkup());
+  }
+});
+
+bot.on('photo', async (ctx) => {
+  rememberGroup(ctx);
+  const item = pending.get(String(ctx.from.id));
+  if (isOwner(ctx) && item?.type === 'welcomePhoto') {
+    state.welcomePhoto = ctx.message.photo.at(-1).file_id;
+    pending.delete(String(ctx.from.id));
+    await saveState();
+    return ctx.reply('🖼️ Foto welcome sudah diganti.', ownerMarkup());
+  }
+});
+
+bot.on('text', async (ctx) => {
+  rememberGroup(ctx);
+  const text = ctx.message.text.trim();
+  if (text.startsWith('/')) return;
+
+  const item = pending.get(String(ctx.from.id));
+  if (isOwner(ctx) && isPrivate(ctx) && item) {
+    if (item.type === 'welcomeText') {
+      state.welcomeText = text;
+      pending.delete(String(ctx.from.id));
+      await saveState();
+      return ctx.reply('✏️ Teks welcome sudah diganti.', ownerMarkup());
+    }
+    if (item.type === 'broadcast') {
+      pending.set(String(ctx.from.id), { type: 'broadcastConfirm', data: { text } });
+      return ctx.reply(`📢 Preview pemberitahuan ke ${Object.keys(state.groups).length} grup:\n\n${text}\n\nKirim sekarang?`,
+        Markup.inlineKeyboard([[Markup.button.callback('✅ Kirim', 'own:broadcast-send'), Markup.button.callback('❌ Batal', 'own:cancel')]]));
+    }
+  }
+
+  // Kata kunci produk: "am", "capcut", "neflix", dst langsung keluar pricelistnya.
+  if (text.length <= 30) {
+    const product = await findProduct(text);
+    if (product) return ctx.reply(productText(product), mainMarkup(ctx));
+  }
+});
+
+bot.catch((error) => console.error('Bot error', error));
+
+loadState().then(() => bot.launch()).then(() => {
+  console.log('BEAST notify bot online');
+});
+
+process.once('SIGINT', () => bot.stop('SIGINT'));
+process.once('SIGTERM', () => bot.stop('SIGTERM'));
