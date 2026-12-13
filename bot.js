@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const { Telegraf, Markup } = require('telegraf');
 const { createClient } = require('@supabase/supabase-js');
+const sharp = require('sharp');
 
 const token = process.env.TELEGRAM_BOT_TOKEN;
 if (!token) {
@@ -252,6 +253,84 @@ function ownerMarkup() {
   ]);
 }
 
+
+function escapeXml(value) {
+  return String(value ?? '').replace(/[<>&"']/g, (char) => ({
+    '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;',
+  }[char]));
+}
+
+async function memberCard(member) {
+  const name = escapeXml(member.first_name || member.username || 'Member');
+  const username = escapeXml(member.username ? `@${member.username}` : '-');
+  const memberId = escapeXml(`BST-${String(member.id).slice(-8).padStart(8, '0')}`);
+  const joined = new Date().toLocaleDateString('id-ID', {
+    day: '2-digit', month: 'long', year: 'numeric', timeZone: 'Asia/Jakarta',
+  });
+  let bars = '';
+  let x = 92;
+  const seed = String(member.id);
+  for (let i = 0; i < 42; i++) {
+    const width = 2 + (Number(seed[i % seed.length]) % 5);
+    bars += `<rect x="${x}" y="500" width="${width}" height="54" fill="#111"/>`;
+    x += width + 4;
+  }
+  const svg = `
+  <svg width="1200" height="675" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#2b0508"/>
+        <stop offset=".55" stop-color="#120607"/>
+        <stop offset="1" stop-color="#3a0a10"/>
+      </linearGradient>
+      <linearGradient id="card" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#f7f1e5"/>
+        <stop offset="1" stop-color="#e8ddcb"/>
+      </linearGradient>
+    </defs>
+    <rect width="1200" height="675" fill="url(#bg)"/>
+    <circle cx="1080" cy="70" r="190" fill="none" stroke="#c9ccd4" stroke-width="18" opacity=".55"/>
+    <circle cx="80" cy="650" r="210" fill="none" stroke="#c9ccd4" stroke-width="18" opacity=".45"/>
+    <rect x="70" y="58" width="1060" height="520" rx="34" fill="url(#card)"/>
+    <rect x="70" y="58" width="1060" height="520" rx="34" fill="none" stroke="#7f1d2d" stroke-width="4"/>
+    <rect x="112" y="112" width="250" height="300" rx="18" fill="#ddd2bf"/>
+    <text x="237" y="278" text-anchor="middle" font-family="Arial, sans-serif" font-size="92" font-weight="900" fill="#7f1d2d">${escapeXml((member.first_name || 'B').slice(0, 1).toUpperCase())}</text>
+    <rect x="112" y="112" width="250" height="300" rx="18" fill="none" stroke="#7f1d2d" stroke-width="4"/>
+    <text x="410" y="145" font-family="Arial, sans-serif" font-size="54" font-weight="900" letter-spacing="3" fill="#58111e">BEAST STORE</text>
+    <text x="412" y="188" font-family="Arial, sans-serif" font-size="27" letter-spacing="8" fill="#7f1d2d">MEMBER CARD</text>
+    <line x1="410" y1="215" x2="1060" y2="215" stroke="#7f1d2d" stroke-width="3"/>
+    <text x="410" y="278" font-family="Arial, sans-serif" font-size="28" fill="#555">Name</text>
+    <text x="560" y="278" font-family="Arial, sans-serif" font-size="34" font-weight="700" fill="#161616">${name}</text>
+    <text x="410" y="335" font-family="Arial, sans-serif" font-size="28" fill="#555">Username</text>
+    <text x="560" y="335" font-family="Arial, sans-serif" font-size="32" fill="#161616">${username}</text>
+    <text x="410" y="392" font-family="Arial, sans-serif" font-size="28" fill="#555">Member ID</text>
+    <text x="560" y="392" font-family="Arial, sans-serif" font-size="32" fill="#161616">${memberId}</text>
+    <text x="410" y="449" font-family="Arial, sans-serif" font-size="28" fill="#555">Joined</text>
+    <text x="560" y="449" font-family="Arial, sans-serif" font-size="32" fill="#161616">${escapeXml(joined)}</text>
+    <rect x="70" y="468" width="1060" height="42" fill="#58111e"/>
+    <text x="600" y="497" text-anchor="middle" font-family="Arial, sans-serif" font-size="22" letter-spacing="3" fill="#fff">VERIFIED MEMBER • BEAST STORE</text>
+    ${bars}
+    <text x="900" y="545" font-family="Georgia, serif" font-size="38" font-style="italic" fill="#7f1d2d">Beast Store</text>
+  </svg>`;
+  let image = sharp(Buffer.from(svg));
+  try {
+    const photos = await bot.telegram.getUserProfilePhotos(member.id, 0, 1);
+    const fileId = photos.photos?.[0]?.at(-1)?.file_id;
+    if (fileId) {
+      const link = await bot.telegram.getFileLink(fileId);
+      const response = await fetch(link.href || String(link));
+      if (response.ok) {
+        const avatar = await sharp(Buffer.from(await response.arrayBuffer()))
+          .resize(250, 300, { fit: 'cover' })
+          .png()
+          .toBuffer();
+        image = image.composite([{ input: avatar, left: 112, top: 112 }]);
+      }
+    }
+  } catch {}
+  return image.png().toBuffer();
+}
+
 async function sendWelcome(ctx, member) {
   if (!state.welcomeEnabled) return;
   const name = member.first_name || member.username || 'kak';
@@ -260,16 +339,15 @@ async function sendWelcome(ctx, member) {
     [Markup.button.callback('⚡ Pricelist', 'pl:menu')],
     [Markup.button.url('🛒 Buka Web BEAST STORE', STORE_URL)],
   ]);
-  let photo = state.welcomePhoto;
-  if (!photo) {
-    try {
-      const photos = await bot.telegram.getUserProfilePhotos(member.id, 0, 1);
-      photo = photos.photos?.[0]?.at(-1)?.file_id || '';
-    } catch {}
+  if (state.welcomePhoto) {
+    await ctx.replyWithPhoto(state.welcomePhoto, { caption: text.slice(0, 1024), ...markup })
+      .catch(() => ctx.reply(text, markup));
+    return;
   }
-  if (photo) {
-    await ctx.replyWithPhoto(photo, { caption: text.slice(0, 1024), ...markup }).catch(() => ctx.reply(text, markup));
-  } else {
+  try {
+    const card = await memberCard(member);
+    await ctx.replyWithPhoto({ source: card }, { caption: text.slice(0, 1024), ...markup });
+  } catch {
     await ctx.reply(text, markup);
   }
 }
