@@ -40,6 +40,7 @@ let state = {
   welcomeEnabled: true,
   welcomeText: DEFAULT_WELCOME,
   welcomePhoto: '',
+  startPhoto: 'https://raw.githubusercontent.com/miyooogag/beast-notify-bot/main/start.jpg',
   groups: {}, // chatId -> title
   pricelist: {}, // kategori -> teks pricelist yang diisi owner sendiri
 };
@@ -60,7 +61,7 @@ async function loadState() {
       .maybeSingle();
     if (data?.description) {
       const parsed = JSON.parse(data.description);
-      state = { ...state, ...parsed, groups: parsed.groups || {}, pricelist: parsed.pricelist || {} };
+      state = { ...state, ...parsed, groups: parsed.groups || {}, pricelist: parsed.pricelist || {}, startPhoto: parsed.startPhoto || state.startPhoto };
     }
   } catch (error) {
     console.error('loadState gagal', error.message);
@@ -302,6 +303,7 @@ function ownerMarkup() {
     [Markup.button.callback('👁️ Preview Welcome', 'own:welcome-preview'), Markup.button.callback('↩️ Reset Welcome', 'own:welcome-reset')],
     [Markup.button.callback('📢 Kirim Pemberitahuan', 'own:broadcast')],
     [Markup.button.callback('🧾 Edit Pricelist', 'own:pl-menu')],
+    [Markup.button.callback('🖼️ Ganti Foto Start', 'own:start-photo'), Markup.button.callback('🗑️ Hapus Foto Start', 'own:start-photo-del')],
     [Markup.button.callback('⚡ Pricelist', 'pl:menu')],
   ]);
 }
@@ -416,6 +418,11 @@ bot.start(async (ctx) => {
     '',
     'Atau tekan tombol Pricelist di bawah.',
   ].join('\n');
+  if (state.startPhoto) {
+    await ctx.replyWithPhoto(state.startPhoto, { caption, ...mainMarkup(ctx) })
+      .catch(() => ctx.reply(caption, mainMarkup(ctx)));
+    return;
+  }
   try {
     const card = await memberCard(ctx.from);
     await ctx.replyWithPhoto({ source: card }, { caption, ...mainMarkup(ctx) });
@@ -516,6 +523,15 @@ bot.on('callback_query', async (ctx) => {
     await saveState();
     return ctx.reply('🗑️ Semua pricelist sudah dihapus. Tekan ➕ Kategori Baru buat isi lagi.', ownerPricelistMarkup());
   }
+  if (data === 'own:start-photo') {
+    pending.set(String(ctx.from.id), { type: 'startPhoto' });
+    return ctx.reply('Kirim foto buat tampilan pas orang tekan Start bot.');
+  }
+  if (data === 'own:start-photo-del') {
+    state.startPhoto = '';
+    await saveState();
+    return ctx.reply('🗑️ Foto Start sudah dihapus, balik ke kartu member.', ownerMarkup());
+  }
   if (data === 'own:welcome-toggle') {
     state.welcomeEnabled = !state.welcomeEnabled;
     await saveState();
@@ -565,6 +581,12 @@ bot.on('callback_query', async (ctx) => {
 bot.on('photo', async (ctx) => {
   rememberGroup(ctx);
   const item = pending.get(String(ctx.from.id));
+  if (isOwner(ctx) && item?.type === 'startPhoto') {
+    state.startPhoto = ctx.message.photo.at(-1).file_id;
+    pending.delete(String(ctx.from.id));
+    await saveState();
+    return ctx.reply('🖼️ Foto Start sudah diganti. Coba tekan /start buat lihat.', ownerMarkup());
+  }
   if (isOwner(ctx) && item?.type === 'welcomePhoto') {
     state.welcomePhoto = ctx.message.photo.at(-1).file_id;
     pending.delete(String(ctx.from.id));
