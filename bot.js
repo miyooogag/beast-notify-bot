@@ -189,7 +189,7 @@ function productText(product) {
   } else {
     lines.push(`◆ ${rupiah(product.price)}`);
   }
-  lines.push('', 'Tanyakan stock dulu sebelum order ya.', `Order: ${STORE_URL}`);
+  lines.push('', 'Tanyakan stock dulu sebelum order ya.');
   return lines.join('\n');
 }
 
@@ -202,7 +202,7 @@ function categoryText(category, products) {
     }
     lines.push('');
   }
-  lines.push('Tanyakan stock dulu sebelum order ya.', `Order: ${STORE_URL}`);
+  lines.push('Tanyakan stock dulu sebelum order ya.');
   return lines.join('\n').trim();
 }
 
@@ -217,7 +217,6 @@ function pricelistMarkup() {
     rows.push(categories.slice(i, i + 2).map((category) =>
       Markup.button.callback(`⚡ ${category}`, `pl:${category}`)));
   }
-  rows.push([Markup.button.url('🛒 Buka Web BEAST STORE', STORE_URL)]);
   return Markup.inlineKeyboard(rows);
 }
 
@@ -291,7 +290,6 @@ async function callAdmin(ctx) {
 function mainMarkup(ctx) {
   const rows = [
     [Markup.button.callback('⚡ Pricelist', 'pl:menu'), Markup.button.callback('📣 Panggil Admin', 'call:admin')],
-    [Markup.button.url('🛒 Buka Web BEAST STORE', STORE_URL)],
   ];
   if (isOwner(ctx)) rows.push([Markup.button.callback('👑 Panel Owner', 'own:menu')]);
   return Markup.inlineKeyboard(rows);
@@ -392,7 +390,6 @@ async function sendWelcome(ctx, member) {
   const text = state.welcomeText.replaceAll('{name}', name);
   const markup = Markup.inlineKeyboard([
     [Markup.button.callback('⚡ Pricelist', 'pl:menu'), Markup.button.callback('📣 Panggil Admin', 'call:admin')],
-    [Markup.button.url('🛒 Buka Web BEAST STORE', STORE_URL)],
   ]);
   if (state.welcomePhoto) {
     await ctx.replyWithPhoto(state.welcomePhoto, { caption: text.slice(0, 1024), ...markup })
