@@ -25,8 +25,10 @@ const DEFAULT_WELCOME = [
   'Halo {name}, selamat datang di grup BEAST STORE 🔥',
   'Di sini kamu bisa lihat pricelist APK premium, tanya stock, dan order langsung ke admin.',
   '',
-  'Ketik nama produk buat lihat harga, contoh: am, capcut, canva, neflix, disney, yt',
-  'Atau tekan tombol Pricelist di bawah.',
+  '📋 Tekan Daftar List buat lihat semua list, lalu tekan itemnya buat lihat pricelist.',
+  '📦 Tekan Order buat pesan pakai format order.',
+  '📣 Tekan Panggil Admin buat manggil Admin Max.',
+  'Ketik nama produk buat lihat harga langsung, contoh: capcut, canva, netflix, yt',
   '',
   '★ Tanyakan stock sebelum order',
   '★ Order wajib sabar, jangan rush admin',
@@ -42,7 +44,8 @@ let state = {
   welcomePhoto: '',
   startPhoto: 'https://raw.githubusercontent.com/miyooogag/beast-notify-bot/main/start.jpg',
   groups: {}, // chatId -> title
-  pricelist: {}, // kategori -> teks pricelist yang diisi owner sendiri
+  pricelist: {},
+  orders: [],
 };
 const pending = new Map(); // ownerId -> {type, data}
 
@@ -61,7 +64,7 @@ async function loadState() {
       .maybeSingle();
     if (data?.description) {
       const parsed = JSON.parse(data.description);
-      state = { ...state, ...parsed, groups: parsed.groups || {}, pricelist: parsed.pricelist || {}, startPhoto: parsed.startPhoto || state.startPhoto };
+      state = { ...state, ...parsed, groups: parsed.groups || {}, pricelist: parsed.pricelist || {}, orders: Array.isArray(parsed.orders) ? parsed.orders.slice(-100) : [], startPhoto: parsed.startPhoto || state.startPhoto };
     }
   } catch (error) {
     console.error('loadState gagal', error.message);
@@ -227,10 +230,10 @@ function pricelistMenuText() {
 }
 
 const LIST_ITEMS = [
-  'aiodrama', 'am', 'amazon', 'apple music', 'apple tv', 'b', 'bstation', 'canva', 'cc', 'crunchyroll',
-  'd', 'dazzcam', 'disney', 'dramabox', 'dramawave', 'duolingo', 'filmkita', 'fizzo novel', 'gemini', 'getcontact',
+  'aiodrama', 'am', 'amazon', 'apple music', 'apple tv', 'bstation', 'canva', 'cc', 'crunchyroll',
+  'dazzcam', 'disney', 'dramabox', 'dramawave', 'duolingo', 'filmkita', 'fizzo novel', 'gemini', 'getcontact',
   'goodnotes', 'gpt', 'hbo', 'humata', 'ibis paint', 'iqiyi', 'lightroom', 'llovepdf', 'loklok', 'meitu',
-  'melolo', 'moviebox', 'n', 'netflix', 'nokos', 'oldroll', 'p', 'pay', 'prime video', 'r',
+  'melolo', 'moviebox', 'netflix', 'nokos', 'oldroll', 'pay', 'prime video',
   'rcti', 'reelshort', 'remini', 'scribd', 'shortmax', 'spo', 'strava', 'sunshiroll', 'vidio', 'viki',
   'vision+', 'viu', 'wetv', 'wibuku', 'wink', 'wps', 'youku', 'yt', 'zoom',
 ];
@@ -238,9 +241,9 @@ const LIST_ITEMS = [
 const LIST_ALIASES = {
   cc: 'capcut',
   yt: 'youtube',
-  am: 'alight',
+  am: 'am',
   spo: 'spotify',
-  gpt: 'chatgpt',
+  gpt: 'gpt',
   n: 'netflix',
   d: 'disney',
   b: 'bstation',
@@ -318,24 +321,118 @@ const ALIASES = [
   [/^(link in bio|linkinbio)$/i, /link in bio/i],
 ];
 
+function normalizeName(value) {
+  return String(value || '').toLowerCase().replace(/[^a-z0-9+]+/g, ' ').trim().replace(/\s+/g, ' ');
+}
+function nameHasPhrase(name, phrase) {
+  return (' ' + name + ' ').includes(' ' + phrase + ' ');
+}
+const PRODUCT_ALIASES = {
+  am: ['alight motion', 'alightmation', 'alight'],
+  alightmotion: ['alight motion', 'alightmation', 'alight'],
+  alightmation: ['alightmation', 'alight motion', 'alight'],
+  cc: ['capcut'],
+  yt: ['youtube'],
+  spo: ['spotify'],
+  gpt: ['chatgpt', 'gpt'],
+  n: ['netflix'],
+  nf: ['netflix'],
+  d: ['disney'],
+  b: ['bstation'],
+  p: ['pididi'],
+  'prime video': ['prime video', 'prime'],
+  'yt premium': ['youtube'],
+  'youtube premium': ['youtube'],
+};
 async function findProduct(keyword) {
-  const clean = keyword.trim().toLowerCase();
-  const terms = [clean];
-  for (const [alias, pattern] of ALIASES) {
-    if (alias.test(clean)) terms.push(pattern.source.replace(/\\/g, ''));
+  const clean = normalizeName(keyword);
+  if (!clean) return null;
+  const entries = Object.entries(state.pricelist || {}).map(([category, text]) => ({ category, text, name: normalizeName(category) }));
+  const exact = entries.find((entry) => entry.name === clean);
+  if (exact) return { name: exact.category, customText: exact.text, variants: [] };
+  for (const target of PRODUCT_ALIASES[clean] || []) {
+    const hit = entries.find((entry) => entry.name === target) || entries.find((entry) => nameHasPhrase(entry.name, target));
+    if (hit) return { name: hit.category, customText: hit.text, variants: [] };
   }
-  for (const [category, text] of Object.entries(state.pricelist || {})) {
-    const haystack = `${category}\n${text}`.toLowerCase();
-    if (terms.some((term) => term && haystack.includes(term.split('|')[0]))) {
-      return { name: category, customText: text, variants: [] };
-    }
-  }
+  if (clean.length <= 3) return null;
+  const wordHit = entries.find((entry) => nameHasPhrase(entry.name, clean));
+  if (wordHit) return { name: wordHit.category, customText: wordHit.text, variants: [] };
   return null;
 }
 
+function orderQtyMarkup() {
+  return Markup.inlineKeyboard([[1, 2, 3, 4, 5].map((n) => Markup.button.callback(String(n), 'order:qty:' + n))]);
+}
+function orderFormatText(qty) {
+  const lines = ['📦 ORDER BEAST STORE', '', qty ? 'Jumlah dipilih: ' + qty + '. Sekarang tulis format ini persis (tanpa Jumlah):' : 'Tekan tombol jumlah cepat di bawah, atau langsung tulis format ini persis:', '', 'Nama:', 'Produk/Tipe:'];
+  if (!qty) lines.push('Jumlah:');
+  lines.push('Catatan:', '', 'Contoh:', 'Nama: Budi', 'Produk/Tipe: CapCut Pro 7 hari');
+  if (!qty) lines.push('Jumlah: 2');
+  lines.push('Catatan: sharing', '', 'Tulis tipe produknya sendiri ya. Ketik batal buat membatalkan.');
+  return lines.join('\n');
+}
+function parseOrderFormat(text) {
+  const fields = {};
+  for (const rawLine of String(text).split('\n')) {
+    const match = rawLine.trim().match(/^(nama|produk\/tipe|produk|tipe|jumlah|catatan)\s*:\s*(.*)/i);
+    if (!match) continue;
+    const key = match[1].toLowerCase();
+    const value = match[2].trim();
+    if (key === 'nama') fields.nama = value;
+    else if (key === 'jumlah') fields.jumlah = parseInt(value, 10);
+    else if (key === 'catatan') fields.catatan = value;
+    else fields.produk = value;
+  }
+  return fields;
+}
+function findOrder(id) {
+  return (state.orders || []).find((order) => order.id === id);
+}
+function adminOrderMarkup(id) {
+  return Markup.inlineKeyboard([
+    [Markup.button.callback('📦 Kirim Barang', 'order:send:' + id)],
+    [Markup.button.callback('✅ Selesai', 'order:done:' + id), Markup.button.callback('❌ Batal • Stok Ga Ada', 'order:cancel:' + id)],
+  ]);
+}
+async function submitOrder(ctx, fields, qty) {
+  const jumlah = qty || fields.jumlah;
+  if (!fields.nama || !fields.produk || !jumlah || Number.isNaN(jumlah) || jumlah < 1) {
+    return ctx.reply('Formatnya kurang lengkap 🙏\n\n' + orderFormatText(qty), qty ? undefined : orderQtyMarkup());
+  }
+  const order = {
+    id: crypto.randomBytes(3).toString('hex'),
+    buyerId: String(ctx.from.id),
+    buyerUsername: ctx.from.username || '',
+    buyerName: [ctx.from.first_name, ctx.from.last_name].filter(Boolean).join(' '),
+    chatId: String(ctx.chat.id),
+    nama: fields.nama,
+    produk: fields.produk,
+    jumlah,
+    catatan: fields.catatan || '-',
+    status: 'baru',
+    createdAt: new Date().toISOString(),
+  };
+  if (!Array.isArray(state.orders)) state.orders = [];
+  state.orders.push(order);
+  state.orders = state.orders.slice(-100);
+  await saveState();
+  pending.delete('order:' + ctx.from.id);
+  const adminText = [
+    '📦 ORDER BARU #' + order.id,
+    'Nama: ' + order.nama,
+    'Produk/Tipe: ' + order.produk,
+    'Jumlah: ' + order.jumlah,
+    'Catatan: ' + order.catatan,
+    'Pembeli: ' + (order.buyerUsername ? '@' + order.buyerUsername : order.buyerName) + ' (' + order.buyerId + ')',
+    'Chat: ' + order.chatId,
+    'Status: baru',
+  ].join('\n');
+  await bot.telegram.sendMessage(ADMIN_ID || '@' + ADMIN_USERNAME, adminText, adminOrderMarkup(order.id)).catch(() => {});
+  return ctx.reply('✅ Order #' + order.id + ' diterima dan sudah diteruskan ke admin.\nProduk/Tipe: ' + order.produk + '\nJumlah: ' + order.jumlah + '\n\nSabar ya, jangan rush admin 🙏', mainMarkup(ctx));
+}
 async function callAdmin(ctx) {
   const who = ctx.from?.username ? `@${ctx.from.username}` : (ctx.from?.first_name || 'member');
-  const where = ctx.chat?.type === 'private' ? 'chat pribadi bot' : `grup ${ctx.chat?.title || ''}`;
+  const where = ctx.chat?.type === 'private' ? 'chat pribadi bot' : `grup ${ctx.chat?.title || ctx.chat?.username || ctx.chat?.id || ''}`;
   await bot.telegram.sendMessage(
     ADMIN_ID || `@${ADMIN_USERNAME}`,
     `📣 PANGGILAN ADMIN\nDari: ${who}\nDi: ${where}\n\nAda yang manggil Admin Max, cek grup ya.`,
@@ -346,7 +443,7 @@ async function callAdmin(ctx) {
 function mainMarkup(ctx) {
   const rows = [
     [Markup.button.callback('📋 Daftar List', 'list:menu'), Markup.button.callback('⚡ Pricelist', 'pl:menu')],
-    [Markup.button.callback('📣 Panggil Admin', 'call:admin')],
+    [Markup.button.callback('📦 Order', 'order:start'), Markup.button.callback('📣 Panggil Admin', 'call:admin')],
   ];
   if (isOwner(ctx)) rows.push([Markup.button.callback('👑 Panel Owner', 'own:menu')]);
   return Markup.inlineKeyboard(rows);
@@ -448,7 +545,7 @@ async function sendWelcome(ctx, member) {
   const text = state.welcomeText.replaceAll('{name}', name);
   const markup = Markup.inlineKeyboard([
     [Markup.button.callback('📋 Daftar List', 'list:menu'), Markup.button.callback('⚡ Pricelist', 'pl:menu')],
-    [Markup.button.callback('📣 Panggil Admin', 'call:admin')],
+    [Markup.button.callback('📦 Order', 'order:start'), Markup.button.callback('📣 Panggil Admin', 'call:admin')],
   ]);
   if (state.welcomePhoto) {
     await ctx.replyWithPhoto(state.welcomePhoto, { caption: text.slice(0, 1024), ...markup })
@@ -470,9 +567,10 @@ bot.start(async (ctx) => {
     '',
     `Selamat datang, ${ctx.from?.first_name || 'kak'}!`,
     'Ini bot pemberitahuan + pricelist BEAST STORE.',
-    'Ketik nama produk buat lihat harga langsung, contoh: am, capcut, canva, neflix, disney, yt',
-    '',
-    'Atau tekan tombol Pricelist di bawah.',
+    '📋 Tekan Daftar List buat lihat semua list, lalu tekan itemnya buat lihat pricelist.',
+    '📦 Tekan Order buat pesan pakai format order.',
+    '📣 Tekan Panggil Admin buat manggil Admin Max.',
+    'Ketik nama produk buat lihat harga langsung, contoh: capcut, canva, netflix, yt',
   ].join('\n');
   if (state.startPhoto) {
     await ctx.replyWithPhoto(state.startPhoto, { caption, ...mainMarkup(ctx) })
@@ -489,7 +587,7 @@ bot.start(async (ctx) => {
 
 bot.command(['menu', 'help'], async (ctx) => {
   rememberGroup(ctx);
-  await ctx.reply('⚡ BEAST STORE ⚡\nKetik nama produk atau tekan Pricelist.', mainMarkup(ctx));
+  await ctx.reply('⚡ BEAST STORE ⚡\n📋 Tekan Daftar List buat lihat semua list, lalu tekan itemnya buat lihat pricelist.\n📦 Tekan Order buat pesan pakai format order.\n📣 Tekan Panggil Admin buat manggil Admin Max.\nKetik nama produk buat lihat harga langsung, contoh: capcut, canva, netflix, yt', mainMarkup(ctx));
 });
 
 bot.command(['list', 'daftar', 'daftarlist'], async (ctx) => {
@@ -565,6 +663,38 @@ bot.on('callback_query', async (ctx) => {
     return ctx.reply(`⚡━━━ PRICELIST ${category.toUpperCase()} ━━━⚡\n\n${text}`, mainMarkup(ctx));
   }
 
+  if (data === 'order:start') {
+    pending.set('order:' + ctx.from.id, { type: 'order' });
+    return ctx.reply(orderFormatText(), orderQtyMarkup());
+  }
+  if (data.startsWith('order:qty:')) {
+    const qty = parseInt(data.slice('order:qty:'.length), 10);
+    if (![1, 2, 3, 4, 5].includes(qty)) return;
+    pending.set('order:' + ctx.from.id, { type: 'order', data: { qty } });
+    return ctx.reply(orderFormatText(qty));
+  }
+  if (data.startsWith('order:send:') || data.startsWith('order:done:') || data.startsWith('order:cancel:')) {
+    if (!isOwner(ctx)) return ctx.reply('Tombol ini khusus admin.');
+    const action = data.split(':')[1];
+    const id = data.slice(('order:' + action + ':').length);
+    const order = findOrder(id);
+    if (!order) return ctx.reply('Order #' + id + ' tidak ditemukan.');
+    if (order.status !== 'baru') return ctx.reply('Order #' + id + ' statusnya sudah ' + order.status + '.');
+    if (action === 'send') {
+      pending.set(String(ctx.from.id), { type: 'orderSend', data: { orderId: id } });
+      return ctx.reply('📦 Kirim barang buat order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') ke ' + order.nama + ' sekarang. Kirim teks account/produknya atau foto, nanti bot teruskan ke pembeli.');
+    }
+    if (action === 'done') {
+      order.status = 'selesai';
+      await saveState();
+      await bot.telegram.sendMessage(order.buyerId, '✅ Order #' + id + ' selesai. Terima kasih sudah order di BEAST STORE 🙏').catch(() => {});
+      return ctx.reply('✅ Order #' + id + ' selesai.');
+    }
+    order.status = 'batal';
+    await saveState();
+    await bot.telegram.sendMessage(order.buyerId, '🙏 Maaf, stok ga ada. Order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') dibatalkan.').catch(() => {});
+    return ctx.reply('❌ Order #' + id + ' dibatalkan, stok ga ada. Pembeli sudah dikabari.');
+  }
   if (data === 'call:admin') return callAdmin(ctx);
   if (!isOwner(ctx)) return;
   if (data === 'own:menu') return ctx.reply('👑 PANEL OWNER BEAST STORE', ownerMarkup());
@@ -650,6 +780,21 @@ bot.on('callback_query', async (ctx) => {
 bot.on('photo', async (ctx) => {
   rememberGroup(ctx);
   const item = pending.get(String(ctx.from.id));
+  if (isOwner(ctx) && item?.type === 'orderSend') {
+    const order = findOrder(item.data?.orderId);
+    pending.delete(String(ctx.from.id));
+    if (!order) return ctx.reply('Ordernya tidak ditemukan.');
+    if (order.status !== 'baru') return ctx.reply('Order #' + order.id + ' statusnya sudah ' + order.status + '.');
+    const caption = ctx.message.caption || '';
+    try {
+      await bot.telegram.sendPhoto(order.buyerId, ctx.message.photo.at(-1).file_id, { caption: '📦 Barang order #' + order.id + ' (' + order.produk + ' x' + order.jumlah + ')' + (caption ? '\n\n' + caption : '') + '\n\nTerima kasih sudah order di BEAST STORE 🙏' });
+    } catch {
+      return ctx.reply('Gagal kirim foto ke pembeli order #' + order.id + ', coba lagi ya.');
+    }
+    order.status = 'selesai';
+    await saveState();
+    return ctx.reply('✅ Barang order #' + order.id + ' terkirim ke pembeli, order selesai.');
+  }
   if (isOwner(ctx) && item?.type === 'startPhoto') {
     state.startPhoto = ctx.message.photo.at(-1).file_id;
     pending.delete(String(ctx.from.id));
@@ -671,6 +816,20 @@ bot.on('text', async (ctx) => {
 
   const item = pending.get(String(ctx.from.id));
   if (isOwner(ctx) && isPrivate(ctx) && item) {
+    if (item.type === 'orderSend') {
+      const order = findOrder(item.data?.orderId);
+      pending.delete(String(ctx.from.id));
+      if (!order) return ctx.reply('Ordernya tidak ditemukan.');
+      if (order.status !== 'baru') return ctx.reply('Order #' + order.id + ' statusnya sudah ' + order.status + '.');
+      try {
+        await bot.telegram.sendMessage(order.buyerId, '📦 Barang order #' + order.id + ' (' + order.produk + ' x' + order.jumlah + '):\n\n' + text + '\n\nTerima kasih sudah order di BEAST STORE 🙏');
+      } catch {
+        return ctx.reply('Gagal kirim barang ke pembeli order #' + order.id + ', coba lagi ya.');
+      }
+      order.status = 'selesai';
+      await saveState();
+      return ctx.reply('✅ Barang order #' + order.id + ' terkirim ke pembeli, order selesai.');
+    }
     if (item.type === 'welcomeText') {
       state.welcomeText = text;
       pending.delete(String(ctx.from.id));
@@ -695,9 +854,17 @@ bot.on('text', async (ctx) => {
     }
   }
 
+  const orderPending = pending.get('order:' + ctx.from.id);
+  if (orderPending?.type === 'order') {
+    if (/^batal$/i.test(text)) {
+      pending.delete('order:' + ctx.from.id);
+      return ctx.reply('Order dibatalkan.', mainMarkup(ctx));
+    }
+    return submitOrder(ctx, parseOrderFormat(text), orderPending.data?.qty);
+  }
   if (/^(admin|max|panggil admin|admin max)$/i.test(text)) return callAdmin(ctx);
 
-  // Kata kunci produk: "am", "capcut", "neflix", dst langsung keluar pricelistnya.
+  // Kata kunci produk: "capcut", "canva", "netflix", "yt", dst langsung keluar pricelistnya.
   if (text.length <= 30) {
     const product = await findProduct(text);
     if (product) return ctx.reply(productText(product), mainMarkup(ctx));
