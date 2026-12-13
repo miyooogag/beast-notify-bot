@@ -25,7 +25,7 @@ const DEFAULT_WELCOME = [
   'Halo {name}, selamat datang di grup BEAST STORE 🔥',
   'Di sini kamu bisa lihat pricelist APK premium, tanya stock, dan order langsung ke admin.',
   '',
-  '📋 Tekan Daftar List buat lihat semua list, lalu tekan itemnya buat lihat pricelist.',
+  '📋 Tekan Daftar List buat lihat semua list, lalu ketik nama itemnya buat lihat pricelist.',
   '📦 Tekan Order buat pesan pakai format order.',
   '📣 Tekan Panggil Admin buat manggil Admin Max.',
   'Ketik nama produk buat lihat harga langsung, contoh: capcut, canva, netflix, yt',
@@ -279,21 +279,16 @@ function listText() {
     '',
     ...LIST_ITEMS.map((item) => '- ' + item),
     '',
-    'Silakan ketik nama list untuk melihat detailnya.',
+    'Silakan ketik nama list untuk melihat detailnya.',    '',    '📣 Kalau APK-nya ga ada di list atau listnya belum dibikin, tanya admin ya — tekan tombol Tanya Admin di bawah.',
   ].join('\n');
 }
 
-function listMarkup() {
-  const rows = [];
-  for (let i = 0; i < LIST_ITEMS.length; i += 3) {
-    rows.push(LIST_ITEMS.slice(i, i + 3).map((item) => Markup.button.callback(item, 'list:item:' + item)));
-  }
-  rows.push([Markup.button.callback('⚡ Pricelist', 'pl:menu'), Markup.button.callback('📣 Panggil Admin', 'call:admin')]);
-  return Markup.inlineKeyboard(rows);
+function askAdminMarkup() {
+  return Markup.inlineKeyboard([[Markup.button.callback('📣 Tanya Admin', 'call:admin')]]);
 }
 
 function listUnavailableText(item) {
-  return ['✅ List ' + item + ' tersedia di BEAST STORE.', '', 'Pricelist-nya lagi disiapkan admin. Silakan tanya stock & harga ke admin ya 🙏'].join('\n');
+  return ['✅ List ' + item + ' tersedia di BEAST STORE.', '', 'Pricelist-nya lagi disiapkan admin. Silakan tanya stock & harga ke admin ya 🙏', '', '📣 Kalau APK-nya ga ada di list atau listnya belum dibikin, tanya admin ya — tekan tombol Tanya Admin di bawah.'].join('\n');
 }
 
 async function findListProduct(item) {
@@ -638,7 +633,7 @@ bot.start(async (ctx) => {
     '',
     `Selamat datang, ${ctx.from?.first_name || 'kak'}!`,
     'Ini bot pemberitahuan + pricelist BEAST STORE.',
-    '📋 Tekan Daftar List buat lihat semua list, lalu tekan itemnya buat lihat pricelist.',
+    '📋 Tekan Daftar List buat lihat semua list, lalu ketik nama itemnya buat lihat pricelist.',
     '📦 Tekan Order buat pesan pakai format order.',
     '📣 Tekan Panggil Admin buat manggil Admin Max.',
     'Ketik nama produk buat lihat harga langsung, contoh: capcut, canva, netflix, yt',
@@ -659,12 +654,12 @@ bot.start(async (ctx) => {
 });
 bot.command(['menu', 'help'], async (ctx) => {
   rememberGroup(ctx);
-  await ctx.reply('⚡ BEAST STORE ⚡\n📋 Tekan Daftar List buat lihat semua list, lalu tekan itemnya buat lihat pricelist.\n📦 Tekan Order buat pesan pakai format order.\n📣 Tekan Panggil Admin buat manggil Admin Max.\nKetik nama produk buat lihat harga langsung, contoh: capcut, canva, netflix, yt', mainMarkup(ctx));
+  await ctx.reply('⚡ BEAST STORE ⚡\n📋 Tekan Daftar List buat lihat semua list, lalu ketik nama itemnya buat lihat pricelist.\n📦 Tekan Order buat pesan pakai format order.\n📣 Tekan Panggil Admin buat manggil Admin Max.\nKetik nama produk buat lihat harga langsung, contoh: capcut, canva, netflix, yt', mainMarkup(ctx));
 });
 
 bot.command(['list', 'daftar', 'daftarlist'], async (ctx) => {
   rememberGroup(ctx);
-  return ctx.reply(listText(), listMarkup());
+  return ctx.reply(listText(), askAdminMarkup());
 });
 
 bot.command(['pricelist', 'harga', 'price'], async (ctx) => {
@@ -717,13 +712,13 @@ bot.on('callback_query', async (ctx) => {
   const data = ctx.callbackQuery.data || '';
   await ctx.answerCbQuery().catch(() => {});
 
-  if (data === 'list:menu') return ctx.reply(listText(), listMarkup());
+  if (data === 'list:menu') return ctx.reply(listText(), askAdminMarkup());
   if (data.startsWith('list:item:')) {
     const item = data.slice('list:item:'.length);
     if (!LIST_ITEMS.includes(item)) return;
     const product = await findListProduct(item);
     if (product) return ctx.reply(productText(product), mainMarkup(ctx));
-    return ctx.reply(listUnavailableText(item), mainMarkup(ctx));
+    return ctx.reply(listUnavailableText(item), askAdminMarkup());
   }
   if (data === 'pl:menu') {
     return ctx.reply(pricelistMenuText(), pricelistMarkup());
@@ -954,7 +949,7 @@ bot.on('text', async (ctx) => {
     const product = await findProduct(text);
     if (product) return ctx.reply(productText(product), mainMarkup(ctx));
     const listItem = text.toLowerCase();
-    if (LIST_ITEMS.includes(listItem)) return ctx.reply(listUnavailableText(listItem), mainMarkup(ctx));
+    if (LIST_ITEMS.includes(listItem)) return ctx.reply(listUnavailableText(listItem), askAdminMarkup());
   }
 });
 
