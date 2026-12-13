@@ -278,9 +278,19 @@ async function findProduct(keyword) {
   return null;
 }
 
+async function callAdmin(ctx) {
+  const who = ctx.from?.username ? `@${ctx.from.username}` : (ctx.from?.first_name || 'member');
+  const where = ctx.chat?.type === 'private' ? 'chat pribadi bot' : `grup ${ctx.chat?.title || ''}`;
+  await bot.telegram.sendMessage(
+    ADMIN_ID || `@${ADMIN_USERNAME}`,
+    `📣 PANGGILAN ADMIN\nDari: ${who}\nDi: ${where}\n\nAda yang manggil Admin Max, cek grup ya.`,
+  ).catch(() => {});
+  return ctx.reply(`📣 Admin Max dipanggil...\n@${ADMIN_USERNAME} ada yang butuh bantuan nih, ditunggu ya. Sabar, jangan rush admin 🙏`, mainMarkup(ctx));
+}
+
 function mainMarkup(ctx) {
   const rows = [
-    [Markup.button.callback('⚡ Pricelist', 'pl:menu')],
+    [Markup.button.callback('⚡ Pricelist', 'pl:menu'), Markup.button.callback('📣 Panggil Admin', 'call:admin')],
     [Markup.button.url('🛒 Buka Web BEAST STORE', STORE_URL)],
   ];
   if (isOwner(ctx)) rows.push([Markup.button.callback('👑 Panel Owner', 'own:menu')]);
@@ -381,7 +391,7 @@ async function sendWelcome(ctx, member) {
   const name = member.first_name || member.username || 'kak';
   const text = state.welcomeText.replaceAll('{name}', name);
   const markup = Markup.inlineKeyboard([
-    [Markup.button.callback('⚡ Pricelist', 'pl:menu')],
+    [Markup.button.callback('⚡ Pricelist', 'pl:menu'), Markup.button.callback('📣 Panggil Admin', 'call:admin')],
     [Markup.button.url('🛒 Buka Web BEAST STORE', STORE_URL)],
   ]);
   if (state.welcomePhoto) {
@@ -422,6 +432,11 @@ bot.command(['pricelist', 'harga', 'price'], async (ctx) => {
     if (product) return ctx.reply(productText(product), mainMarkup(ctx));
   }
   return ctx.reply(pricelistMenuText(), pricelistMarkup());
+});
+
+bot.command(['admin', 'panggiladmin', 'max'], async (ctx) => {
+  rememberGroup(ctx);
+  return callAdmin(ctx);
 });
 
 bot.command('owner', async (ctx) => {
@@ -469,6 +484,7 @@ bot.on('callback_query', async (ctx) => {
     return ctx.reply(`⚡━━━ PRICELIST ${category.toUpperCase()} ━━━⚡\n\n${text}`, mainMarkup(ctx));
   }
 
+  if (data === 'call:admin') return callAdmin(ctx);
   if (!isOwner(ctx)) return;
   if (data === 'own:menu') return ctx.reply('👑 PANEL OWNER BEAST STORE', ownerMarkup());
   if (data === 'own:pl-menu') {
@@ -582,6 +598,8 @@ bot.on('text', async (ctx) => {
         Markup.inlineKeyboard([[Markup.button.callback('✅ Kirim', 'own:broadcast-send'), Markup.button.callback('❌ Batal', 'own:cancel')]]));
     }
   }
+
+  if (/^(admin|max|panggil admin|admin max)$/i.test(text)) return callAdmin(ctx);
 
   // Kata kunci produk: "am", "capcut", "neflix", dst langsung keluar pricelistnya.
   if (text.length <= 30) {
