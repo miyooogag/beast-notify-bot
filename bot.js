@@ -131,10 +131,30 @@ async function getCatalog() {
   if (Date.now() - catalogCache.at < 60_000 && catalogCache.products.length) {
     return catalogCache.products;
   }
+  try {
+    const response = await fetch(`${STORE_URL}/api/store`);
+    if (response.ok) {
+      const data = await response.json();
+      const result = (data.products || [])
+        .filter((product) => product.active !== false && !product.name.startsWith('__'))
+        .map((product) => ({
+          ...product,
+          variants: (product.variants || [])
+            .filter((variant) => variant.active !== false)
+            .sort((a, b) => (a.price ?? Number.MAX_SAFE_INTEGER) - (b.price ?? Number.MAX_SAFE_INTEGER)),
+        }));
+      if (result.length) {
+        catalogCache = { at: Date.now(), products: result };
+        return result;
+      }
+    }
+  } catch (error) {
+    console.error('Ambil katalog web gagal', error.message);
+  }
   if (!supabase) return catalogCache.products;
   const { data: products, error } = await supabase
     .from('beast_products')
-    .select('id,name,description,sort_order,active')
+    .select('id,name,description,price,sort_order,active')
     .eq('active', true)
     .order('sort_order', { ascending: true });
   if (error || !products) return catalogCache.products;
