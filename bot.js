@@ -407,14 +407,21 @@ async function sendWelcome(ctx, member) {
 
 bot.start(async (ctx) => {
   rememberGroup(ctx);
-  await ctx.reply([
+  const caption = [
     '⚡━━━ BEAST STORE ━━━⚡',
     '',
-    'Halo, ini bot pemberitahuan + pricelist BEAST STORE.',
+    `Selamat datang, ${ctx.from?.first_name || 'kak'}!`,
+    'Ini bot pemberitahuan + pricelist BEAST STORE.',
     'Ketik nama produk buat lihat harga langsung, contoh: am, capcut, canva, neflix, disney, yt',
     '',
     'Atau tekan tombol Pricelist di bawah.',
-  ].join('\n'), mainMarkup(ctx));
+  ].join('\n');
+  try {
+    const card = await memberCard(ctx.from);
+    await ctx.replyWithPhoto({ source: card }, { caption, ...mainMarkup(ctx) });
+  } catch {
+    await ctx.reply(caption, mainMarkup(ctx));
+  }
 });
 
 bot.command(['menu', 'help'], async (ctx) => {
