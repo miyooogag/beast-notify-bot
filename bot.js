@@ -467,12 +467,32 @@ function stockViewText(p) {
   return `📦 ${p.name}\n\nSisa stok: ${p.items.length}\n\nIsi account tidak ditampilkan di sini biar aman. Pas order produk ini dan kamu tekan 📦 Kirim Barang, bot kirim 1 stok ke pembeli lalu menghapusnya dari data bot.`;
 }
 function parseStockItems(text) {
-  // Pisahkan antar-account pakai baris --- . Tanpa pemisah = 1 account (boleh banyak baris).
-  return String(text || '')
-    .split(/^\s*-{3,}\s*$/m)
-    .map((chunk) => chunk.trim())
-    .filter(Boolean)
-    .slice(0, 100);
+  const raw = String(text || '').trim();
+  if (!raw) return [];
+  // Account banyak baris: pisahkan antar-account pakai baris --- .
+  // Kalau ada pemisah ---, tiap potongan = 1 account (boleh banyak baris).
+  if (/^\s*-{3,}\s*$/m.test(raw)) {
+    return raw
+      .split(/^\s*-{3,}\s*$/m)
+      .map((chunk) => chunk.trim())
+      .filter(Boolean)
+      .slice(0, 100);
+  }
+  // Banyak account sekaligus, 1 baris = 1 account, format email | link
+  // (boleh juga email | Inbox: link). Bot pisahkan otomatis per baris,
+  // tidak perlu pemisah ---.
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim().replace(/^(?:\d+[.)]\s*|[-•*]\s+)/, '').trim())
+    .filter(Boolean);
+  const isAccountLine = (line) =>
+    line.includes('|') &&
+    (/[^\s|]+@[^\s|]+\.[^\s|]+/.test(line) || /https?:\/\/\S+/i.test(line));
+  if (lines.length >= 2 && lines.every(isAccountLine)) {
+    return lines.slice(0, 100);
+  }
+  // Selain itu = 1 account (boleh banyak baris: email, password, link).
+  return [raw];
 }
 function stockNorm(value) {
   let s = ' ' + normalizeName(value) + ' ';
@@ -1054,7 +1074,7 @@ bot.on('callback_query', async (ctx) => {
     const p = findStockProduct(data.slice('own:stock-addto:'.length));
     if (!p) return ctx.reply('Produk stoknya tidak ditemukan.', stockMenuMarkup());
     pending.set(String(ctx.from.id), { type: 'stockItems', data: { productId: p.id } });
-    return ctx.reply('Kirim account buat stok ' + p.name + ' sekarang.\n\n1 account boleh banyak baris (email, password, link). Kalau kirim banyak account sekaligus, pisahkan antar-account pakai baris --- seperti ini:\n\naccount pertama\n---\naccount kedua');
+    return ctx.reply('Kirim account buat stok ' + p.name + ' sekarang.\n\nBanyak account sekaligus bisa langsung tempel, 1 baris 1 account format email | link, bot pisahkan otomatis:\n\nemail1 | link1\nemail2 | link2\n\nKalau 1 account banyak baris (email, password, link), pisahkan antar-account pakai baris ---.');
   }
   if (data.startsWith('own:stock-view:')) {
     const p = findStockProduct(data.slice('own:stock-view:'.length));
@@ -1276,7 +1296,7 @@ bot.on('text', async (ctx) => {
         await saveState();
       }
       pending.set(String(ctx.from.id), { type: 'stockItems', data: { productId: p.id } });
-      return ctx.reply('Produk stok: ' + p.name + ' (sisa sekarang ' + p.items.length + ')\n\nSekarang kirim account-nya. 1 account boleh banyak baris (email, password, link). Kalau banyak account sekaligus, pisahkan antar-account pakai baris --- seperti ini:\n\naccount pertama\n---\naccount kedua');
+      return ctx.reply('Produk stok: ' + p.name + ' (sisa sekarang ' + p.items.length + ')\n\nSekarang kirim account-nya. Banyak account sekaligus bisa langsung tempel, 1 baris 1 account format email | link, bot pisahkan otomatis:\n\nemail1 | link1\nemail2 | link2\n\nKalau 1 account banyak baris (email, password, link), pisahkan antar-account pakai baris ---.');
     }
     if (item.type === 'stockItems') {
       const p = findStockProduct(item.data?.productId);
