@@ -188,7 +188,7 @@ function isImportantBotMessage(text, extra) {
   // Hanya pesan yang memang harus tetap ada. Konfirmasi status (selesai/
   // dibatalkan/dalam proses/stok kosong/bukti diterima) TIDAK penting:
   // pesan berikutnya menghapusnya, jadi chat owner tidak menumpuk dobel.
-  return /ORDER BARU #|BUKTI PEMBAYARAN|FOTO DARI PEMBELI|PANGGILAN ADMIN|order baru yang belum diteruskan/i.test(t);
+  return /ORDER BARU #|BUKTI PEMBAYARAN|FOTO DARI PEMBELI|PANGGILAN ADMIN|order baru yang belum diteruskan|🔑 Account (kamu|yang terkirim)/i.test(t);
 }
 
 async function trackCleanMessage(ctx, chatId, sent) {
@@ -696,19 +696,37 @@ function stockMatchForOrder(order) {
   if (best.score < 100 && second >= best.score) return null; // ambigu (2 varian sama cocok), jangan asal kirim
   return best.product;
 }
+function barangOrderText(order, accountTexts) {
+  const accounts = (accountTexts || []).map((t) => String(t || '').trim()).filter(Boolean);
+  return '📦 Barang order #' + order.id + ' (' + order.produk + ' x' + order.jumlah + ')\n\n' +
+    '🔑 Account kamu:\n\n' +
+    accounts.map((text, i) => (accounts.length > 1 ? 'Account ' + (i + 1) + ':\n' : '') + text).join('\n\n━━━━━━━━━━━━━━\n\n') +
+    '\n\nSimpan account ini baik-baik ya, jangan dibagikan ke orang lain.\nTerima kasih sudah order di BEAST STORE 🙏';
+}
 async function trySendFromStock(ctx, order) {
-  const product = stockMatchForOrder(order);
+  let product = stockMatchForOrder(order);
+  if (!product) {
+    // Owner tes sendiri sebagai pembeli (atau nama produk order tidak
+    // jelas/terlalu pendek, mis. "i"): kalau stok bot cuma ada 1 produk
+    // yang berisi, pakai stok itu. Tanpa ini bot jatuh ke kirim manual
+    // dan pesan Barang bisa terkirim tanpa account (foto tanpa caption).
+    const stocked = stockProducts().filter((p) => p.items.some((item) => String(item.text || '').trim()));
+    const ownerIsBuyer = ctx?.from && String(order.buyerId) === String(ctx.from.id);
+    const vagueProduct = String(order.produk || '').trim().length <= 2 || /^(tes|test|barang|produk|order)$/i.test(String(order.produk || '').trim());
+    if (stocked.length === 1 && (ownerIsBuyer || vagueProduct)) product = stocked[0];
+  }
   if (!product) return { sent: false, reason: 'tidak-cocok', product: null };
+  // Buang item stok kosong biar pesan Barang tidak pernah tanpa account.
+  product.items = product.items.filter((item) => String(item.text || '').trim());
   if (!product.items.length) return { sent: false, reason: 'kosong', product };
   const qty = Math.max(1, Number(order.jumlah) || 1);
   if (product.items.length < qty) return { sent: false, reason: 'kurang', product };
   const taken = product.items.splice(0, qty);
+  const accountTexts = taken.map((item) => item.text);
   await saveState(); // hapus dulu dari data bot supaya tidak terkirim ulang
   try {
-    await bot.telegram.sendMessage(order.buyerId,
-      '📦 Barang order #' + order.id + ' (' + order.produk + ' x' + order.jumlah + '):\n\n' +
-      taken.map((item) => item.text).join('\n\n━━━━━━━━━━━━━━\n\n') +
-      '\n\nTerima kasih sudah order di BEAST STORE 🙏');
+    await bot.telegram.sendMessage(order.buyerId, barangOrderText(order, accountTexts),
+      { disable_web_page_preview: true });
   } catch {
     product.items.unshift(...taken); // gagal kirim, stok balik lagi
     await saveState();
@@ -716,7 +734,7 @@ async function trySendFromStock(ctx, order) {
   }
   order.status = 'selesai';
   await saveState();
-  return { sent: true, product, qty };
+  return { sent: true, product, qty, accountTexts };
 }
 // ===== akhir stok barang =====
 
@@ -1401,7 +1419,15 @@ bot.on('callback_query', async (ctx) => {
 'Silakan bayar pakai QR DANA ini, lalu kirim bukti pembayaran ke bot/admin ya. Terima kasih!' }); } catch (e) { qrSent = false; } return ctx.reply(qrSent ? '🔄 Order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') ditandai Dalam Proses. QR pembayaran DANA sudah dikirim ke pembeli.' : '🔄 Order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') ditandai Dalam Proses, tapi QR DANA gagal dikirim ke pembeli. Cek/kirim manual ya.', ownerNavMarkup('own:orders')); } if (action === 'send') {
       const auto = await trySendFromStock(ctx, order);
       if (auto.sent) {
-        return ctx.reply('✅ Barang order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') sudah dikirim otomatis dari stok bot ke pembeli.\n🗃️ Stok ' + auto.product.name + ' terhapus ' + auto.qty + ', sisa ' + auto.product.items.length + '. Order selesai.', stockViewMarkup(auto.product));
+        // Owner tes sebagai pembeli: account ikut ditampilkan di
+        // konfirmasi ini, jadi pasti terlihat walau pesan Barang di atas
+        // kelewat/tertutup preview. Pembeli biasa cukup pesan Barang saja.
+        const ownerIsBuyer = String(order.buyerId) === String(ctx.from.id);
+        const accountNote = ownerIsBuyer
+          ? '\n\n🔑 Account yang terkirim (tes sendiri):\n\n' + auto.accountTexts.join('\n\n━━━━━━━━━━━━━━\n\n')
+          : '';
+        return ctx.reply('✅ Barang order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') sudah dikirim otomatis dari stok bot ke pembeli.\n🗃️ Stok ' + auto.product.name + ' terhapus ' + auto.qty + ', sisa ' + auto.product.items.length + '. Order selesai.' + accountNote,
+          { ...stockViewMarkup(auto.product), disable_web_page_preview: true });
       }
       pending.set(String(ctx.from.id), { type: 'orderSend', data: { orderId: id } });
       const stockList = stockProducts().length
@@ -1572,18 +1598,38 @@ bot.on('photo', async (ctx) => {
   const item = pending.get(String(ctx.from.id));
   if (isOwner(ctx) && item?.type === 'orderSend') {
     const order = findOrder(item.data?.orderId);
+    if (!order) { pending.delete(String(ctx.from.id)); return ctx.reply('Ordernya tidak ditemukan.', ownerNavMarkup('own:orders')); }
+    if (order.status !== 'baru' && order.status !== 'proses') { pending.delete(String(ctx.from.id)); return ctx.reply('Order #' + order.id + ' statusnya sudah ' + order.status + '.', ownerNavMarkup('own:orders')); }
+    const caption = (ctx.message.caption || '').trim();
+    if (!caption) {
+      // Foto tanpa caption = pesan Barang tanpa account. Coba stok bot
+      // dulu; kalau stok tidak ada, JANGAN tandai selesai — minta owner
+      // kirim account-nya sebagai teks / caption foto.
+      const auto = await trySendFromStock(ctx, order);
+      if (auto.sent) {
+        pending.delete(String(ctx.from.id));
+        const ownerIsBuyer = String(order.buyerId) === String(ctx.from.id);
+        return ctx.reply('✅ Barang order #' + order.id + ' terkirim otomatis dari stok bot (' + auto.product.name + '), sisa stok ' + auto.product.items.length + '. Order selesai.' +
+          (ownerIsBuyer ? '\n\n🔑 Account yang terkirim (tes sendiri):\n\n' + auto.accountTexts.join('\n\n━━━━━━━━━━━━━━\n\n') : ''),
+          { ...ownerNavMarkup('own:orders'), disable_web_page_preview: true });
+      }
+      return ctx.reply('⚠️ Foto itu tidak ada caption account-nya, jadi belum aku kirim ke pembeli dan order #' + order.id + ' belum selesai.\n\nKirim account-nya sekarang sebagai teks biasa, atau kirim foto lagi dengan caption berisi account-nya. Nanti bot teruskan ke pembeli lengkap dengan account-nya.', ownerNavMarkup('own:orders'));
+    }
     pending.delete(String(ctx.from.id));
-    if (!order) return ctx.reply('Ordernya tidak ditemukan.', ownerNavMarkup('own:orders'));
-    if (order.status !== 'baru' && order.status !== 'proses') return ctx.reply('Order #' + order.id + ' statusnya sudah ' + order.status + '.', ownerNavMarkup('own:orders'));
-    const caption = ctx.message.caption || '';
     try {
-      await bot.telegram.sendPhoto(order.buyerId, ctx.message.photo.at(-1).file_id, { caption: '📦 Barang order #' + order.id + ' (' + order.produk + ' x' + order.jumlah + ')' + (caption ? '\n\n' + caption : '') + '\n\nTerima kasih sudah order di BEAST STORE 🙏' });
+      await bot.telegram.sendMessage(order.buyerId, barangOrderText(order, [caption]),
+        { disable_web_page_preview: true });
+      await bot.telegram.sendPhoto(order.buyerId, ctx.message.photo.at(-1).file_id,
+        { caption: '📦 Foto barang order #' + order.id });
     } catch {
-      return ctx.reply('Gagal kirim foto ke pembeli order #' + order.id + ', coba lagi ya.', ownerNavMarkup('own:orders'));
+      return ctx.reply('Gagal kirim barang ke pembeli order #' + order.id + ', coba lagi ya.', ownerNavMarkup('own:orders'));
     }
     order.status = 'selesai';
     await saveState();
-    return ctx.reply('✅ Barang order #' + order.id + ' terkirim ke pembeli, order selesai.', ownerNavMarkup('own:orders'));
+    const ownerIsBuyer = String(order.buyerId) === String(ctx.from.id);
+    return ctx.reply('✅ Barang order #' + order.id + ' terkirim ke pembeli, order selesai.' +
+      (ownerIsBuyer ? '\n\n🔑 Account yang terkirim (tes sendiri):\n\n' + caption : ''),
+      { ...ownerNavMarkup('own:orders'), disable_web_page_preview: true });
   }
   if (isOwner(ctx) && item?.type === 'startPhoto') {
     state.startPhoto = ctx.message.photo.at(-1).file_id;
@@ -1653,13 +1699,17 @@ bot.on('text', async (ctx) => {
       if (!order) return ctx.reply('Ordernya tidak ditemukan.', ownerNavMarkup('own:orders'));
       if (order.status !== 'baru' && order.status !== 'proses') return ctx.reply('Order #' + order.id + ' statusnya sudah ' + order.status + '.', ownerNavMarkup('own:orders'));
       try {
-        await bot.telegram.sendMessage(order.buyerId, '📦 Barang order #' + order.id + ' (' + order.produk + ' x' + order.jumlah + '):\n\n' + text + '\n\nTerima kasih sudah order di BEAST STORE 🙏');
+        await bot.telegram.sendMessage(order.buyerId, barangOrderText(order, [text]),
+          { disable_web_page_preview: true });
       } catch {
         return ctx.reply('Gagal kirim barang ke pembeli order #' + order.id + ', coba lagi ya.', ownerNavMarkup('own:orders'));
       }
       order.status = 'selesai';
       await saveState();
-      return ctx.reply('✅ Barang order #' + order.id + ' terkirim ke pembeli, order selesai.', ownerNavMarkup('own:orders'));
+      const ownerIsBuyer = String(order.buyerId) === String(ctx.from.id);
+      return ctx.reply('✅ Barang order #' + order.id + ' terkirim ke pembeli, order selesai.' +
+        (ownerIsBuyer ? '\n\n🔑 Account yang terkirim (tes sendiri):\n\n' + text : ''),
+        { ...ownerNavMarkup('own:orders'), disable_web_page_preview: true });
     }
     if (item.type === 'stockProduct') {
       const name = stockCanonicalName(text.slice(0, 60).trim());
