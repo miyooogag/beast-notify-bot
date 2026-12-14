@@ -130,6 +130,120 @@ function rememberGroup(ctx) {
   }
 }
 
+// ===== Anti-spam + moderasi grup (khusus owner) =====
+const spamHits = new Map(); // "chatId:userId" -> [timestamps]
+const spamWarned = new Set();
+const ALLOWED_MENTIONS = ['@beast_store_id_bot', '@mofu_boba_bot'];
+
+function isSpamText(text) {
+  const t = String(text || '');
+  const lower = t.toLowerCase();
+  if (lower.includes('beast-store-ruddy.vercel.app')) return false;
+  if (/\b(bot\s*job|sewa\s*tele|sewa\s*telegram|gacor|judi|slot\s*gacor|pinjol|investasi\s*bodong)\b/i.test(t)) return true;
+  const mentions = lower.match(/@[a-z0-9_]*bot\b/g) || [];
+  if (mentions.some((m) => !ALLOWED_MENTIONS.includes(m))) return true;
+  if (/(https?:\/\/|t\.me\/|wa\.me\/|bit\.ly\/|tinyurl\.com\/)/i.test(t)) return true;
+  return false;
+}
+
+function modMarkup(chatId, userId, messageId) {
+  return Markup.inlineKeyboard([[
+    Markup.button.callback('👢 Kick', `mod:kick:${chatId}:${userId}:${messageId || 0}`),
+    Markup.button.callback('🔇 Mute 1 jam', `mod:mute:${chatId}:${userId}:${messageId || 0}`),
+    Markup.button.callback('🗑️ Hapus Pesan', `mod:del:${chatId}:${userId}:${messageId || 0}`),
+  ]]);
+}
+
+async function canModerate(chatId, userId) {
+  try {
+    const member = await bot.telegram.getChatMember(chatId, userId);
+    if (member.status === 'creator' || member.status === 'administrator') return 'Orang itu admin grup, bot tidak bisa menindak admin.';
+    if (member.user?.is_bot && String(userId) === String(bot.botInfo?.id)) return 'Itu bot ini sendiri.';
+  } catch {}
+  return '';
+}
+
+async function doKick(chatId, userId) {
+  await bot.telegram.banChatMember(chatId, userId);
+  await bot.telegram.unbanChatMember(chatId, userId, { only_if_banned: true }).catch(() => {});
+}
+
+async function handleSpam(ctx, text) {
+  if (!ctx.chat || ctx.chat.type === 'private' || !ctx.from) return false;
+  if (isOwner(ctx)) return false;
+  if (!isSpamText(text)) return false;
+  const chatId = ctx.chat.id;
+  const userId = ctx.from.id;
+  const key = `${chatId}:${userId}`;
+  const now = Date.now();
+  const hits = (spamHits.get(key) || []).filter((ts) => now - ts < 60_000);
+  hits.push(now);
+  spamHits.set(key, hits);
+  await ctx.deleteMessage().catch(() => {});
+  const who = ctx.from.username ? `@${ctx.from.username}` : (ctx.from.first_name || 'member');
+  if (hits.length >= 3) {
+    spamHits.delete(key);
+    spamWarned.delete(key);
+    const blocked = await canModerate(chatId, userId);
+    if (blocked) {
+      await ctx.reply(`🚫 Spam dari ${who} sudah dihapus. ${blocked}`, modMarkup(chatId, userId, 0)).catch(() => {});
+    } else {
+      try {
+        await doKick(chatId, userId);
+        await ctx.reply(`🚫 ${who} dikeluarkan otomatis karena spam promosi 3x. Grup ini khusus BEAST STORE ya.`).catch(() => {});
+        await bot.telegram.sendMessage(adminChatId() || `@${ADMIN_USERNAME}`,
+          `🚫 Anti-spam Vanx: ${who} dikeluarkan otomatis dari grup ${ctx.chat.title || ''} karena spam promosi 3x dalam 1 menit.`).catch(() => {});
+      } catch {
+        await ctx.reply(`🚫 Spam dari ${who} sudah dihapus, tapi bot gagal mengeluarkan dia. Pastikan bot admin dengan izin Ban members. Owner bisa klik tombol ini:`,
+          modMarkup(chatId, userId, 0)).catch(() => {});
+      }
+    }
+    return true;
+  }
+  if (!spamWarned.has(key)) {
+    spamWarned.add(key);
+    setTimeout(() => spamWarned.delete(key), 10 * 60_000);
+    await ctx.reply(`⚠️ ${who}, dilarang spam promosi/link bot lain di grup BEAST STORE. Pesanmu dihapus. Spam lagi bisa dikeluarkan otomatis.`,
+      modMarkup(chatId, userId, ctx.message.message_id)).catch(() => {});
+  }
+  return true;
+}
+
+async function handleModCallback(ctx, data) {
+  if (!isOwner(ctx)) {
+    await ctx.answerCbQuery('Tombol ini khusus owner.', { show_alert: true }).catch(() => {});
+    return true;
+  }
+  const [, action, chatIdRaw, userIdRaw, messageIdRaw] = data.split(':');
+  const chatId = Number(chatIdRaw);
+  const userId = Number(userIdRaw);
+  const messageId = Number(messageIdRaw);
+  await ctx.answerCbQuery().catch(() => {});
+  try {
+    if (action === 'del') {
+      if (messageId) await bot.telegram.deleteMessage(chatId, messageId).catch(() => {});
+      await ctx.reply('🗑️ Pesan spam sudah dihapus.').catch(() => {});
+      return true;
+    }
+    const blocked = await canModerate(chatId, userId);
+    if (blocked) { await ctx.reply(blocked).catch(() => {}); return true; }
+    if (action === 'kick') {
+      await doKick(chatId, userId);
+      await ctx.reply('👢 Sudah dikeluarkan dari grup. Dia masih bisa join lagi lewat link undangan.').catch(() => {});
+    } else if (action === 'mute') {
+      await bot.telegram.restrictChatMember(chatId, userId, {
+        permissions: { can_send_messages: false },
+        until_date: Math.floor(Date.now() / 1000) + 3600,
+      });
+      await ctx.reply('🔇 Sudah dibisukan 1 jam.').catch(() => {});
+    }
+  } catch {
+    await ctx.reply('Gagal. Pastikan bot admin grup dengan izin Delete messages + Ban/restrict members.').catch(() => {});
+  }
+  return true;
+}
+// ===== akhir anti-spam =====
+
 function rupiah(value) {
   if (value === null || value === undefined) return 'Tanya admin';
   return `Rp${Number(value).toLocaleString('id-ID')}`;
@@ -686,6 +800,36 @@ bot.command('owner', async (ctx) => {
   return ctx.reply('👑 PANEL OWNER BEAST STORE', ownerMarkup());
 });
 
+bot.command(['kick', 'ban', 'mute', 'unban', 'unmute'], async (ctx) => {
+  if (!isOwner(ctx)) return; // khusus owner, orang lain tidak dibalas
+  const target = ctx.message.reply_to_message?.from;
+  if (!target || isPrivate(ctx)) return ctx.reply('Reply pesan orangnya di grup, lalu ketik /kick, /ban, atau /mute.');
+  const cmd = ctx.message.text.split(/[\s@]/)[0].slice(1).toLowerCase();
+  const blocked = await canModerate(ctx.chat.id, target.id);
+  if (blocked && cmd !== 'unban' && cmd !== 'unmute') return ctx.reply(blocked);
+  try {
+    if (cmd === 'kick') { await doKick(ctx.chat.id, target.id); return ctx.reply('👢 Sudah dikeluarkan dari grup.'); }
+    if (cmd === 'ban') { await bot.telegram.banChatMember(ctx.chat.id, target.id); return ctx.reply('🚫 Sudah diban permanen.'); }
+    if (cmd === 'unban') { await bot.telegram.unbanChatMember(ctx.chat.id, target.id, { only_if_banned: true }); return ctx.reply('✅ Ban sudah dicabut.'); }
+    if (cmd === 'mute') {
+      const mins = Number(ctx.message.text.split(/\s+/)[1]) || 60;
+      await bot.telegram.restrictChatMember(ctx.chat.id, target.id, {
+        permissions: { can_send_messages: false },
+        until_date: Math.floor(Date.now() / 1000) + mins * 60,
+      });
+      return ctx.reply(`🔇 Sudah dibisukan ${mins} menit.`);
+    }
+    if (cmd === 'unmute') {
+      await bot.telegram.restrictChatMember(ctx.chat.id, target.id, {
+        permissions: { can_send_messages: true, can_send_media_messages: true, can_send_other_messages: true, can_add_web_page_previews: true },
+      });
+      return ctx.reply('🔊 Sudah bisa chat lagi.');
+    }
+  } catch {
+    return ctx.reply('Gagal. Pastikan bot admin grup dengan izin Delete messages + Ban/restrict members.');
+  }
+});
+
 bot.command(['broadcast', 'notify', 'pengumuman'], async (ctx) => {
   if (!isOwner(ctx)) return;
   if (!isPrivate(ctx)) return ctx.reply('Kirim pemberitahuan lewat chat pribadi bot ya.');
@@ -710,6 +854,7 @@ bot.on('new_chat_members', async (ctx) => {
 bot.on('callback_query', async (ctx) => {
   rememberGroup(ctx);
   const data = ctx.callbackQuery.data || '';
+  if (data.startsWith('mod:')) return handleModCallback(ctx, data);
   await ctx.answerCbQuery().catch(() => {});
 
   if (data === 'list:menu') return ctx.reply(listText(), askAdminMarkup());
@@ -929,6 +1074,14 @@ bot.on('photo', async (ctx) => {
 bot.on('text', async (ctx) => {
   rememberGroup(ctx);
   const text = ctx.message.text.trim();
+  if (await handleSpam(ctx, text)) return;
+  if (isOwner(ctx) && !isPrivate(ctx) && (text === '.' || /^mod$/i.test(text))) {
+    const target = ctx.message.reply_to_message?.from;
+    if (!target) return ctx.reply('Reply pesan orangnya dulu, lalu ketik titik (.) buat tombol Kick/Mute/Hapus.');
+    const who = target.username ? `@${target.username}` : (target.first_name || 'member');
+    return ctx.reply(`🛡️ Moderasi ${who} — klik tombolnya:`,
+      modMarkup(ctx.chat.id, target.id, ctx.message.reply_to_message.message_id));
+  }
   if (text.startsWith('/')) return;
 
   const item = pending.get(String(ctx.from.id));
