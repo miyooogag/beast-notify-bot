@@ -892,6 +892,38 @@ bot.on('photo', async (ctx) => {
     await saveState();
     return ctx.reply('🖼️ Foto welcome sudah diganti.', ownerMarkup());
   }
+
+  if (!isOwner(ctx) && isPrivate(ctx)) {
+    // Buyer payment proof: forward the photo to the admin DM.
+    const mine = state.orders.filter((o) => String(o.buyerId) === String(ctx.from.id));
+    const order = mine.filter((o) => o.status === 'proses').at(-1) || mine.filter((o) => o.status === 'baru').at(-1);
+    const fileId = ctx.message.photo.at(-1).file_id;
+    const buyer = ctx.from.username ? '@' + ctx.from.username : (ctx.from.first_name || '-');
+    const note = ctx.message.caption ? '\n\nCatatan pembeli: ' + ctx.message.caption.slice(0, 500) : '';
+    const adminId = adminChatId();
+    if (order) {
+      let forwarded = false;
+      if (adminId) {
+        try {
+          await bot.telegram.sendPhoto(adminId, fileId, {
+            caption: '🧾 BUKTI PEMBAYARAN\n\nOrder #' + order.id + '\nNama pembeli: ' + (order.nama || order.buyerName || buyer) + '\nUsername: ' + buyer + '\nProduk/Tipe: ' + order.produk + '\nJumlah: ' + order.jumlah + '\nStatus order: ' + order.status + note,
+            ...adminOrderMarkup(order.id),
+          });
+          forwarded = true;
+        } catch (e) { console.error('Gagal teruskan bukti pembayaran:', e?.message || e); }
+      }
+      if (!forwarded) return ctx.reply('🧾 Bukti pembayaran order #' + order.id + ' sudah diterima, tapi bot gagal meneruskannya ke admin. Tolong hubungi admin ya, jangan kirim pembayaran lagi.');
+      return ctx.reply('🧾 Bukti pembayaran order #' + order.id + ' sudah diterima dan diteruskan ke admin. Admin lagi cek, sabar ya, jangan rush 🙏');
+    }
+    if (adminId) {
+      try {
+        await bot.telegram.sendPhoto(adminId, fileId, {
+          caption: '📷 FOTO DARI PEMBELI TANPA ORDER AKTIF\n\nNama: ' + (ctx.from.first_name || '-') + '\nUsername: ' + buyer + '\nID pembeli: ' + ctx.from.id + '\nPembeli ini tidak punya order aktif (baru/proses).' + note,
+        });
+      } catch (e) { console.error('Gagal teruskan foto pembeli:', e?.message || e); }
+    }
+    return ctx.reply('📷 Fotonya sudah diterima. Ini bukti pembayaran untuk order apa ya? Kamu belum punya order aktif. Kalau mau order, tekan tombol Order dulu ya, lalu kirim bukti pembayarannya setelah order dibuat.', mainMarkup(ctx));
+  }
 });
 
 bot.on('text', async (ctx) => {
