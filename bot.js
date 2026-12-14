@@ -46,6 +46,7 @@ let state = {
   groups: {}, // chatId -> title
   pricelist: {},
   orders: [],
+  stock: [], // [{id, name, items: [{id, text, addedAt}]}]
   adminId: '',
 };
 const pending = new Map(); // ownerId -> {type, data}
@@ -65,7 +66,7 @@ async function loadState() {
       .maybeSingle();
     if (data?.description) {
       const parsed = JSON.parse(data.description);
-      state = { ...state, ...parsed, groups: parsed.groups || {}, pricelist: parsed.pricelist || {}, orders: Array.isArray(parsed.orders) ? parsed.orders.slice(-100) : [], adminId: parsed.adminId ? String(parsed.adminId) : '', startPhoto: parsed.startPhoto || state.startPhoto };
+      state = { ...state, ...parsed, groups: parsed.groups || {}, pricelist: parsed.pricelist || {}, orders: Array.isArray(parsed.orders) ? parsed.orders.slice(-100) : [], stock: Array.isArray(parsed.stock) ? parsed.stock.filter((p) => p && p.id && p.name && Array.isArray(p.items)) : [], adminId: parsed.adminId ? String(parsed.adminId) : '', startPhoto: parsed.startPhoto || state.startPhoto };
     }
   } catch (error) {
     console.error('loadState gagal', error.message);
@@ -425,6 +426,120 @@ function ownerPricelistMarkup() {
   return Markup.inlineKeyboard(rows);
 }
 
+
+// ===== Stok barang otomatis =====
+function stockProducts() {
+  if (!Array.isArray(state.stock)) state.stock = [];
+  return state.stock;
+}
+function findStockProduct(id) {
+  return stockProducts().find((p) => p.id === id);
+}
+function stockTotal() {
+  return stockProducts().reduce((sum, p) => sum + p.items.length, 0);
+}
+function stockMenuText() {
+  const products = stockProducts();
+  if (!products.length) {
+    return '📦 STOK BARANG\n\nBelum ada stok. Tekan ➕ Tambah Stok, tulis nama produknya (contoh: AM private 1 tahun), lalu kirim account-nya.\n\nNanti pas order masuk dan kamu tekan 📦 Kirim Barang, bot ambil stok itu, kirim ke pembeli, terus stoknya dihapus dari bot biar tidak terkirim ulang.';
+  }
+  const lines = ['📦 STOK BARANG', ''];
+  for (const p of products) lines.push(`• ${p.name} — sisa ${p.items.length}`);
+  lines.push('', `Total stok: ${stockTotal()}`, '', 'Tekan 👁️ Lihat Stok buat lihat sisa, tambah, atau hapus stok produk itu.');
+  return lines.join('\n');
+}
+function stockMenuMarkup() {
+  const rows = stockProducts().map((p) => [
+    Markup.button.callback(`👁️ Lihat Stok: ${p.name.slice(0, 28)} (${p.items.length})`, `own:stock-view:${p.id}`),
+  ]);
+  rows.push([Markup.button.callback('➕ Tambah Stok', 'own:stock-add')]);
+  rows.push([Markup.button.callback('⬅️ Panel Owner', 'own:menu')]);
+  return Markup.inlineKeyboard(rows);
+}
+function stockViewMarkup(p) {
+  return Markup.inlineKeyboard([
+    [Markup.button.callback('➕ Tambah Stok', `own:stock-addto:${p.id}`)],
+    [Markup.button.callback('🗑️ Hapus Stok (1)', `own:stock-del-one:${p.id}`), Markup.button.callback('🗑️ Hapus Semua Stok', `own:stock-del-all:${p.id}`)],
+    [Markup.button.callback('⬅️ Stok Barang', 'own:stock-menu')],
+  ]);
+}
+function stockViewText(p) {
+  return `📦 ${p.name}\n\nSisa stok: ${p.items.length}\n\nIsi account tidak ditampilkan di sini biar aman. Pas order produk ini dan kamu tekan 📦 Kirim Barang, bot kirim 1 stok ke pembeli lalu menghapusnya dari data bot.`;
+}
+function parseStockItems(text) {
+  // Pisahkan antar-account pakai baris --- . Tanpa pemisah = 1 account (boleh banyak baris).
+  return String(text || '')
+    .split(/^\s*-{3,}\s*$/m)
+    .map((chunk) => chunk.trim())
+    .filter(Boolean)
+    .slice(0, 100);
+}
+function stockNorm(value) {
+  let s = ' ' + normalizeName(value) + ' ';
+  const swaps = [
+    [/\b(am|alightmotion|alightmation)\b/g, 'alight motion'],
+    [/\bcc\b/g, 'capcut'],
+    [/\byt\b/g, 'youtube'],
+    [/\bspo\b/g, 'spotify'],
+    [/\bgpt\b/g, 'chatgpt'],
+    [/\bnf\b/g, 'netflix'],
+    [/\b(priv|privat)\b/g, 'private'],
+    [/\b(\d+)y\b/g, '$1 tahun'],
+    [/\b(\d+)b\b/g, '$1 bulan'],
+    [/\b(\d+)w\b/g, '$1 minggu'],
+    [/\b(\d+)d\b/g, '$1 hari'],
+    [/\bacc s\b/g, 'account seller'],
+    [/\bacc b\b/g, 'account buyer'],
+  ];
+  for (const [re, to] of swaps) s = s.replace(re, to);
+  return s.trim().replace(/\s+/g, ' ');
+}
+function stockMatchForOrder(order) {
+  const target = stockNorm(order.produk);
+  if (!target) return null;
+  const targetTokens = new Set(target.split(' '));
+  let best = null;
+  let second = 0;
+  for (const p of stockProducts()) {
+    const name = stockNorm(p.name);
+    let score = 0;
+    if (name === target) score = 100;
+    else if (name && ((' ' + target + ' ').includes(' ' + name + ' ') || (' ' + name + ' ').includes(' ' + target + ' '))) score = 90;
+    else {
+      const tokens = name.split(' ').filter(Boolean);
+      const hit = tokens.filter((t) => targetTokens.has(t)).length;
+      if (tokens.length) score = Math.round((hit / Math.max(tokens.length, targetTokens.size)) * 80);
+    }
+    if (!best || score > best.score) { second = best ? best.score : 0; best = { product: p, score }; }
+    else if (score > second) second = score;
+  }
+  if (!best || best.score < 50) return null;
+  if (best.score < 90 && second >= best.score) return null; // ambigu, jangan asal kirim
+  return best.product;
+}
+async function trySendFromStock(ctx, order) {
+  const product = stockMatchForOrder(order);
+  if (!product || !product.items.length) return { sent: false, reason: 'empty', product };
+  const qty = Math.max(1, Number(order.jumlah) || 1);
+  if (product.items.length < qty) return { sent: false, reason: 'kurang', product };
+  const taken = product.items.splice(0, qty);
+  await saveState(); // hapus dulu dari data bot supaya tidak terkirim ulang
+  try {
+    await bot.telegram.sendMessage(order.buyerId,
+      '📦 Barang order #' + order.id + ' (' + order.produk + ' x' + order.jumlah + '):\n\n' +
+      taken.map((item) => item.text).join('\n\n━━━━━━━━━━━━━━\n\n') +
+      '\n\nTerima kasih sudah order di BEAST STORE 🙏');
+  } catch {
+    product.items.unshift(...taken); // gagal kirim, stok balik lagi
+    await saveState();
+    return { sent: false, reason: 'gagal', product };
+  }
+  order.status = 'selesai';
+  await saveState();
+  return { sent: true, product, qty };
+}
+// ===== akhir stok barang =====
+
 const ALIASES = [
   [/^(am|alightmotion|alightmation|alight motion)$/i, /alight/i],
   [/^(capcut|cc)$/i, /capcut/i],
@@ -543,6 +658,7 @@ function adminOrderText(order) {
     'Pembeli: ' + (order.buyerUsername ? '@' + order.buyerUsername : order.buyerName) + ' (' + order.buyerId + ')',
     'Chat: ' + (order.chatId || '-'),
     'Status: ' + order.status,
+    (() => { const p = stockMatchForOrder(order); return p ? 'Stok bot: ' + p.name + ' sisa ' + p.items.length + ' (tekan Kirim Barang = auto kirim + stok terhapus)' : 'Stok bot: kosong/tidak cocok (Kirim Barang = kirim manual)'; })(),
   ].join('\n');
 }
 async function forwardOrderToAdmin(order, target) {
@@ -635,6 +751,7 @@ function ownerMarkup() {
     [Markup.button.callback('👁️ Preview Welcome', 'own:welcome-preview'), Markup.button.callback('↩️ Reset Welcome', 'own:welcome-reset')],
     [Markup.button.callback('📢 Kirim Pemberitahuan', 'own:broadcast')],
     [Markup.button.callback('📦 Order Masuk', 'own:orders')],
+    [Markup.button.callback('🗃️ Stok Barang' + (stockTotal() ? ' (' + stockTotal() + ')' : ''), 'own:stock-menu')],
     [Markup.button.callback('🧾 Edit Pricelist', 'own:pl-menu')],
     [Markup.button.callback('🖼️ Ganti Foto Start', 'own:start-photo'), Markup.button.callback('🗑️ Hapus Foto Start', 'own:start-photo-del')],
     [Markup.button.callback('⚡ Pricelist', 'pl:menu')],
@@ -900,8 +1017,17 @@ bot.on('callback_query', async (ctx) => {
 'Jumlah order: x' + order.jumlah + String.fromCharCode(10) + String.fromCharCode(10) +
 
 'Silakan bayar pakai QR DANA ini, lalu kirim bukti pembayaran ke bot/admin ya. Terima kasih!' }); } catch (e) { qrSent = false; } return ctx.reply(qrSent ? '🔄 Order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') ditandai Dalam Proses. QR pembayaran DANA sudah dikirim ke pembeli.' : '🔄 Order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') ditandai Dalam Proses, tapi QR DANA gagal dikirim ke pembeli. Cek/kirim manual ya.'); } if (action === 'send') {
+      const auto = await trySendFromStock(ctx, order);
+      if (auto.sent) {
+        return ctx.reply('✅ Barang order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') sudah dikirim otomatis dari stok bot ke pembeli.\nStok ' + auto.product.name + ' terhapus ' + auto.qty + ', sisa ' + auto.product.items.length + '. Order selesai.', stockMenuMarkup());
+      }
       pending.set(String(ctx.from.id), { type: 'orderSend', data: { orderId: id } });
-      return ctx.reply('📦 Kirim barang buat order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') ke ' + order.nama + ' sekarang. Kirim teks account/produknya atau foto, nanti bot teruskan ke pembeli.');
+      const why = auto.reason === 'kurang'
+        ? '⚠️ Stok ' + auto.product.name + ' cuma sisa ' + auto.product.items.length + ', order butuh ' + order.jumlah + '.'
+        : auto.reason === 'gagal'
+          ? '⚠️ Bot gagal mengirim stok ke pembeli (stok sudah dibalikin, tidak hilang).'
+          : '⚠️ Stok kosong / tidak ada stok yang cocok buat produk ini di bot.';
+      return ctx.reply(why + '\n\nKirim manual saja: kirim teks account/produk buat order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') ke ' + order.nama + ' sekarang, atau foto, nanti bot teruskan ke pembeli.');
     }
     if (action === 'done') {
       order.status = 'selesai';
@@ -917,6 +1043,46 @@ bot.on('callback_query', async (ctx) => {
   if (data === 'call:admin') return callAdmin(ctx);
   if (!isOwner(ctx)) return;
   if (data === 'own:menu') return ctx.reply('👑 PANEL OWNER BEAST STORE', ownerMarkup());
+  if (data === 'own:stock-menu') {
+    return ctx.reply(stockMenuText(), stockMenuMarkup());
+  }
+  if (data === 'own:stock-add') {
+    pending.set(String(ctx.from.id), { type: 'stockProduct' });
+    return ctx.reply('Tulis nama produk stoknya. Contoh: AM private 1 tahun\n\nPakai nama yang mirip tulisan pembeli pas order ya, biar bot bisa cocokkan.');
+  }
+  if (data.startsWith('own:stock-addto:')) {
+    const p = findStockProduct(data.slice('own:stock-addto:'.length));
+    if (!p) return ctx.reply('Produk stoknya tidak ditemukan.', stockMenuMarkup());
+    pending.set(String(ctx.from.id), { type: 'stockItems', data: { productId: p.id } });
+    return ctx.reply('Kirim account buat stok ' + p.name + ' sekarang.\n\n1 account boleh banyak baris (email, password, link). Kalau kirim banyak account sekaligus, pisahkan antar-account pakai baris --- seperti ini:\n\naccount pertama\n---\naccount kedua');
+  }
+  if (data.startsWith('own:stock-view:')) {
+    const p = findStockProduct(data.slice('own:stock-view:'.length));
+    if (!p) return ctx.reply('Produk stoknya tidak ditemukan.', stockMenuMarkup());
+    return ctx.reply(stockViewText(p), stockViewMarkup(p));
+  }
+  if (data.startsWith('own:stock-del-one:')) {
+    const p = findStockProduct(data.slice('own:stock-del-one:'.length));
+    if (!p) return ctx.reply('Produk stoknya tidak ditemukan.', stockMenuMarkup());
+    if (!p.items.length) return ctx.reply('Stok ' + p.name + ' sudah kosong.', stockViewMarkup(p));
+    p.items.shift();
+    await saveState();
+    return ctx.reply('🗑️ 1 stok ' + p.name + ' sudah dihapus. Sisa ' + p.items.length + '.', stockViewMarkup(p));
+  }
+  if (data.startsWith('own:stock-del-all-yes:')) {
+    const p = findStockProduct(data.slice('own:stock-del-all-yes:'.length));
+    if (!p) return ctx.reply('Produk stoknya tidak ditemukan.', stockMenuMarkup());
+    const n = p.items.length;
+    p.items = [];
+    await saveState();
+    return ctx.reply('🗑️ Semua stok ' + p.name + ' (' + n + ') sudah dihapus.', stockMenuMarkup());
+  }
+  if (data.startsWith('own:stock-del-all:')) {
+    const p = findStockProduct(data.slice('own:stock-del-all:'.length));
+    if (!p) return ctx.reply('Produk stoknya tidak ditemukan.', stockMenuMarkup());
+    return ctx.reply('Yakin hapus semua stok ' + p.name + ' (' + p.items.length + ' account)? Yang sudah dihapus tidak bisa balik.',
+      Markup.inlineKeyboard([[Markup.button.callback('✅ Ya, Hapus Semua', 'own:stock-del-all-yes:' + p.id), Markup.button.callback('❌ Batal', 'own:stock-view:' + p.id)]]));
+  }
   if (data === 'own:pl-menu') {
     const cats = pricelistCategories();
     return ctx.reply(cats.length ? `🧾 EDIT PRICELIST\nKategori sekarang: ${cats.join(', ')}\n\nTekan ✏️ buat ganti isi pricelist kategori itu, atau ➕ Kategori Baru buat bikin kategori baru.` : '🧾 EDIT PRICELIST\nPricelist masih kosong. Tekan ➕ Kategori Baru, tulis nama kategorinya, terus tulis pricelistnya.', ownerPricelistMarkup());
@@ -1099,6 +1265,30 @@ bot.on('text', async (ctx) => {
       order.status = 'selesai';
       await saveState();
       return ctx.reply('✅ Barang order #' + order.id + ' terkirim ke pembeli, order selesai.');
+    }
+    if (item.type === 'stockProduct') {
+      const name = text.slice(0, 60).trim();
+      if (!name) return ctx.reply('Nama produknya kosong, tulis lagi ya. Contoh: AM private 1 tahun');
+      let p = stockProducts().find((x) => stockNorm(x.name) === stockNorm(name));
+      if (!p) {
+        p = { id: crypto.randomBytes(3).toString('hex'), name, items: [] };
+        stockProducts().push(p);
+        await saveState();
+      }
+      pending.set(String(ctx.from.id), { type: 'stockItems', data: { productId: p.id } });
+      return ctx.reply('Produk stok: ' + p.name + ' (sisa sekarang ' + p.items.length + ')\n\nSekarang kirim account-nya. 1 account boleh banyak baris (email, password, link). Kalau banyak account sekaligus, pisahkan antar-account pakai baris --- seperti ini:\n\naccount pertama\n---\naccount kedua');
+    }
+    if (item.type === 'stockItems') {
+      const p = findStockProduct(item.data?.productId);
+      pending.delete(String(ctx.from.id));
+      if (!p) return ctx.reply('Produk stoknya tidak ditemukan, coba dari Panel Owner → Stok Barang lagi ya.', ownerMarkup());
+      const items = parseStockItems(text);
+      if (!items.length) return ctx.reply('Account-nya kosong, stok tidak ditambah.', stockViewMarkup(p));
+      for (const chunk of items) {
+        p.items.push({ id: crypto.randomBytes(3).toString('hex'), text: chunk.slice(0, 3000), addedAt: new Date().toISOString() });
+      }
+      await saveState();
+      return ctx.reply('✅ ' + items.length + ' stok ' + p.name + ' sudah masuk bot. Sisa stok sekarang ' + p.items.length + '.\n\nNanti pas order masuk dan kamu tekan 📦 Kirim Barang, bot kirim stok ini ke pembeli terus menghapusnya dari bot.', stockMenuMarkup());
     }
     if (item.type === 'welcomeText') {
       state.welcomeText = text;
