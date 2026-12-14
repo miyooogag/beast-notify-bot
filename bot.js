@@ -123,6 +123,35 @@ function isPrivate(ctx) {
   return ctx.chat?.type === 'private';
 }
 
+// ===== Tombol navigasi: setiap menu/submenu ada Kembali =====
+// ⬅️ Kembali selalu ke menu sebelumnya; 🏠 Menu Utama ditambah bila
+// menu sebelumnya bukan menu utama. Menekan tombol navigasi membatalkan
+// input yang lagi ditunggu bot (pending), biar teks berikutnya tidak
+// nyangkut jadi isi stok/pricelist/order.
+function backRow(backData = 'main:menu', includeMain = true) {
+  const row = [Markup.button.callback('⬅️ Kembali', backData)];
+  if (includeMain && backData !== 'main:menu') {
+    row.push(Markup.button.callback('🏠 Menu Utama', 'main:menu'));
+  }
+  return row;
+}
+function navMarkup(backData = 'main:menu') {
+  return Markup.inlineKeyboard([backRow(backData)]);
+}
+function ownerNavMarkup(backData = 'own:menu') {
+  const row = [Markup.button.callback('⬅️ Kembali', backData)];
+  if (backData !== 'own:menu') row.push(Markup.button.callback('👑 Panel Owner', 'own:menu'));
+  return Markup.inlineKeyboard([row, [Markup.button.callback('🏠 Menu Utama', 'main:menu')]]);
+}
+function clearPending(ctx) {
+  if (!ctx.from) return;
+  pending.delete(String(ctx.from.id));
+  pending.delete('order:' + ctx.from.id);
+}
+function mainMenuText() {
+  return '⚡ BEAST STORE ⚡\n📋 Tekan Daftar List buat lihat semua list, lalu ketik nama itemnya buat lihat pricelist.\n📦 Tekan Order buat pesan pakai format order.\n📣 Tekan Panggil Admin buat manggil Admin Max.\nKetik nama produk buat lihat harga langsung, contoh: capcut, canva, netflix, yt';
+}
+
 function rememberGroup(ctx) {
   if (!ctx.chat || ctx.chat.type === 'private') return;
   const id = String(ctx.chat.id);
@@ -435,13 +464,15 @@ function pricelistCategories() {
   return Object.keys(state.pricelist || {});
 }
 
-function pricelistMarkup() {
+function pricelistMarkup(ctx) {
   const categories = pricelistCategories();
   const rows = [];
   for (let i = 0; i < categories.length; i += 2) {
     rows.push(categories.slice(i, i + 2).map((category) =>
       Markup.button.callback(`⚡ ${category}`, `pl:${category}`)));
   }
+  rows.push(backRow('main:menu'));
+  if (ctx && isOwner(ctx)) rows.push([Markup.button.callback('👑 Panel Owner', 'own:menu')]);
   return Markup.inlineKeyboard(rows);
 }
 
@@ -483,8 +514,11 @@ function listText() {
   ].join('\n');
 }
 
-function askAdminMarkup() {
-  return Markup.inlineKeyboard([[Markup.button.callback('📣 Tanya Admin', 'call:admin')]]);
+function askAdminMarkup(backData = 'main:menu') {
+  return Markup.inlineKeyboard([
+    [Markup.button.callback('📣 Tanya Admin', 'call:admin')],
+    backRow(backData),
+  ]);
 }
 
 function listUnavailableText(item) {
@@ -507,7 +541,7 @@ function ownerPricelistMarkup() {
   ]);
   rows.push([Markup.button.callback('➕ Kategori Baru', 'own:pl-new')]);
   if (pricelistCategories().length) rows.push([Markup.button.callback('🗑️ Hapus Semua Pricelist', 'own:pl-clear')]);
-  rows.push([Markup.button.callback('⬅️ Panel Owner', 'own:menu')]);
+  rows.push(backRow('own:menu'));
   return Markup.inlineKeyboard(rows);
 }
 
@@ -539,14 +573,15 @@ function stockMenuMarkup() {
     Markup.button.callback(`📦 ${p.name.slice(0, 34)} — sisa ${p.items.length}`, `own:stock-view:${p.id}`),
   ]);
   rows.push([Markup.button.callback('➕ Tambah Produk Stok Baru', 'own:stock-add')]);
-  rows.push([Markup.button.callback('⬅️ Panel Owner', 'own:menu')]);
+  rows.push(backRow('own:menu'));
   return Markup.inlineKeyboard(rows);
 }
 function stockViewMarkup(p) {
   return Markup.inlineKeyboard([
     [Markup.button.callback('➕ Tambah Stok ke Produk Ini', `own:stock-addto:${p.id}`)],
     [Markup.button.callback('🗑️ Hapus Stok (1)', `own:stock-del-one:${p.id}`), Markup.button.callback('🗑️ Hapus Semua Stok', `own:stock-del-all:${p.id}`)],
-    [Markup.button.callback('⬅️ Daftar Stok Barang', 'own:stock-menu'), Markup.button.callback('⬅️ Panel Owner', 'own:menu')],
+    [Markup.button.callback('⬅️ Kembali', 'own:stock-menu'), Markup.button.callback('👑 Panel Owner', 'own:menu')],
+    [Markup.button.callback('🏠 Menu Utama', 'main:menu')],
   ]);
 }
 function stockViewText(p) {
@@ -751,8 +786,11 @@ async function findProduct(keyword) {
   return null;
 }
 
-function orderQtyMarkup() {
-  return Markup.inlineKeyboard([[1, 2, 3, 4, 5].map((n) => Markup.button.callback(String(n), 'order:qty:' + n))]);
+function orderQtyMarkup(backData = 'main:menu') {
+  return Markup.inlineKeyboard([
+    [1, 2, 3, 4, 5].map((n) => Markup.button.callback(String(n), 'order:qty:' + n)),
+    backRow(backData),
+  ]);
 }
 // ===== Tombol order per varian pricelist =====
 // Pricelist owner ditulis bebas, jadi varian dibaca dari baris yang ada
@@ -840,7 +878,7 @@ function allPricelistVariants() {
     parsePricelistVariants(category, state.pricelist[category])
       .map((variant, varIdx) => ({ ...variant, category, catIdx, varIdx })));
 }
-function variantOrderMarkup(category, ctx) {
+function variantOrderMarkup(category, ctx, backData = 'pl:menu') {
   const catIdx = pricelistCategories().indexOf(category);
   if (catIdx < 0) return mainMarkup(ctx);
   const variants = parsePricelistVariants(category, state.pricelist[category]);
@@ -850,47 +888,51 @@ function variantOrderMarkup(category, ctx) {
       ('📦 Order: ' + variant.name + (variant.price ? ' — ' + variant.price : '')).slice(0, 60),
       'order:var:' + catIdx + ':' + varIdx + ':' + variantHash(variant.label)),
   ]);
-  rows.push([Markup.button.callback('📋 Daftar List', 'list:menu'), Markup.button.callback('⚡ Pricelist', 'pl:menu')]);
-  rows.push([Markup.button.callback('📣 Panggil Admin', 'call:admin')]);
+  rows.push(backRow(backData));
+  rows.push([Markup.button.callback('📋 Daftar List', 'list:menu'), Markup.button.callback('📣 Panggil Admin', 'call:admin')]);
   if (isOwner(ctx)) rows.push([Markup.button.callback('👑 Panel Owner', 'own:menu')]);
   return Markup.inlineKeyboard(rows);
 }
-function productOrderMarkup(product, ctx) {
+function productOrderMarkup(product, ctx, backData = 'pl:menu') {
   if (product && product.customText && pricelistCategories().includes(product.name)) {
-    return variantOrderMarkup(product.name, ctx);
+    return variantOrderMarkup(product.name, ctx, backData);
   }
-  return mainMarkup(ctx);
+  return Markup.inlineKeyboard([
+    [Markup.button.callback('📋 Daftar List', 'list:menu'), Markup.button.callback('⚡ Pricelist', 'pl:menu')],
+    [Markup.button.callback('📦 Order', 'order:start'), Markup.button.callback('📣 Panggil Admin', 'call:admin')],
+    backRow(backData),
+  ]);
 }
 function singleVariantOf(category) {
   const variants = parsePricelistVariants(category, (state.pricelist || {})[category]);
   return variants.length === 1 ? variants[0] : null;
 }
-async function sendOrderFormat(ctx, produk, qty) {
+async function sendOrderFormat(ctx, produk, qty, backData = 'main:menu') {
   // Tombol varian = order baru: jumlah tidak nyangkut dari order sebelumnya.
   // Tombol jumlah meneruskan produk terisi lewat parameter produk.
   const finalQty = qty;
   const finalProduk = produk || '';
-  pending.set('order:' + ctx.from.id, { type: 'order', data: { qty: finalQty, produk: finalProduk } });
-  await ctx.reply(orderHelpText(finalQty, finalProduk), finalQty ? undefined : orderQtyMarkup());
+  pending.set('order:' + ctx.from.id, { type: 'order', data: { qty: finalQty, produk: finalProduk, back: backData } });
+  await ctx.reply(orderHelpText(finalQty, finalProduk), finalQty ? navMarkup(backData) : orderQtyMarkup(backData));
   return ctx.reply(blankOrderFormat(finalQty, finalProduk));
 }
 // Kalau kategori cuma 1 variasi, format langsung terisi tanpa pilih-pilih.
 async function maybeSendSingleVariantFormat(ctx, category) {
   const single = singleVariantOf(category);
   if (!single) return false;
-  await sendOrderFormat(ctx, single.label);
+  await sendOrderFormat(ctx, single.label, undefined, 'pl:' + category);
   return true;
 }
 // Kirim pricelist 1 kategori/produk lengkap tombol Order per varian;
 // kalau cuma 1 variasi, format terisi langsung menyusul di bawahnya.
 async function sendCategoryPricelist(ctx, category) {
   const text = (state.pricelist || {})[category];
-  if (!text) return ctx.reply('Kategori ini lagi kosong.');
+  if (!text) return ctx.reply('Kategori ini lagi kosong.', navMarkup('pl:menu'));
   await ctx.reply(`⚡━━━ PRICELIST ${category.toUpperCase()} ━━━⚡\n\n${text}`, variantOrderMarkup(category, ctx));
   if (await maybeSendSingleVariantFormat(ctx, category)) return;
 }
-async function sendProductPricelist(ctx, product) {
-  await ctx.reply(productText(product), productOrderMarkup(product, ctx));
+async function sendProductPricelist(ctx, product, backData = 'pl:menu') {
+  await ctx.reply(productText(product), productOrderMarkup(product, ctx, backData));
   if (product.customText && pricelistCategories().includes(product.name)) {
     await maybeSendSingleVariantFormat(ctx, product.name);
   }
@@ -1000,7 +1042,7 @@ function adminOrderMarkup(id) {
     [Markup.button.callback('✅ Selesai', 'order:done:' + id), Markup.button.callback('❌ Batal • Stok Ga Ada', 'order:cancel:' + id)],
   ]);
 }
-async function submitOrder(ctx, fields, qty, produkTerisi) {
+async function submitOrder(ctx, fields, qty, produkTerisi, backData = 'main:menu') {
   const jumlah = qty || fields.jumlah;
   // Produk dari tombol varian tetap dipakai walau baris Produk/Tipe
   // kehapus/kosong pas pembeli menyalin format.
@@ -1009,7 +1051,7 @@ async function submitOrder(ctx, fields, qty, produkTerisi) {
   // biar cocok ke stok AM private 1 tahun dan tidak membingungkan.
   if (fields.produk) fields.produk = stockCanonicalName(fields.produk);
   if (!fields.nama || !fields.produk || !jumlah || Number.isNaN(jumlah) || jumlah < 1) {
-    await ctx.reply('Formatnya kurang lengkap 🙏\n\n' + orderHelpText(qty, fields.produk || produkTerisi), qty ? undefined : orderQtyMarkup());
+    await ctx.reply('Formatnya kurang lengkap 🙏\n\n' + orderHelpText(qty, fields.produk || produkTerisi), qty ? navMarkup(backData) : orderQtyMarkup(backData));
     return ctx.reply(blankOrderFormat(qty, fields.produk || produkTerisi));
   }
   const order = {
@@ -1065,7 +1107,7 @@ function ownerMarkup() {
     [Markup.button.callback('✏️ Ganti Teks Welcome', 'own:welcome-text'), Markup.button.callback('🖼️ Ganti Foto Welcome', 'own:welcome-photo')],
     [Markup.button.callback('👁️ Preview Welcome', 'own:welcome-preview'), Markup.button.callback('↩️ Reset Welcome', 'own:welcome-reset')],
     [Markup.button.callback('🖼️ Ganti Foto Start', 'own:start-photo'), Markup.button.callback('🗑️ Hapus Foto Start', 'own:start-photo-del')],
-    [Markup.button.callback('⚡ Pricelist', 'pl:menu')],
+    [Markup.button.callback('⚡ Pricelist', 'pl:menu'), Markup.button.callback('⬅️ Kembali', 'main:menu')],
   ]);
 }
 function ownerMenuText() {
@@ -1156,14 +1198,16 @@ async function memberCard(member) {
   return image.png().toBuffer();
 }
 
-async function sendWelcome(ctx, member) {
+async function sendWelcome(ctx, member, preview = false) {
   if (!state.welcomeEnabled) return;
   const name = member.first_name || member.username || 'kak';
   const text = state.welcomeText.replaceAll('{name}', name);
-  const markup = Markup.inlineKeyboard([
+  const welcomeRows = [
     [Markup.button.callback('📋 Daftar List', 'list:menu'), Markup.button.callback('⚡ Pricelist', 'pl:menu')],
     [Markup.button.callback('📦 Order', 'order:start'), Markup.button.callback('📣 Panggil Admin', 'call:admin')],
-  ]);
+  ];
+  if (preview) welcomeRows.push(backRow('own:menu'));
+  const markup = Markup.inlineKeyboard(welcomeRows);
   if (state.welcomePhoto) {
     await ctx.replyWithPhoto(state.welcomePhoto, { caption: text.slice(0, 1024), ...markup })
       .catch(() => ctx.reply(text, markup));
@@ -1205,12 +1249,12 @@ bot.start(async (ctx) => {
 });
 bot.command(['menu', 'help'], async (ctx) => {
   rememberGroup(ctx);
-  await ctx.reply('⚡ BEAST STORE ⚡\n📋 Tekan Daftar List buat lihat semua list, lalu ketik nama itemnya buat lihat pricelist.\n📦 Tekan Order buat pesan pakai format order.\n📣 Tekan Panggil Admin buat manggil Admin Max.\nKetik nama produk buat lihat harga langsung, contoh: capcut, canva, netflix, yt', mainMarkup(ctx));
+  await ctx.reply(mainMenuText(), mainMarkup(ctx));
 });
 
 bot.command(['list', 'daftar', 'daftarlist'], async (ctx) => {
   rememberGroup(ctx);
-  return ctx.reply(listText(), askAdminMarkup());
+  return ctx.reply(listText(), askAdminMarkup('main:menu'));
 });
 
 bot.command(['pricelist', 'harga', 'price'], async (ctx) => {
@@ -1220,7 +1264,7 @@ bot.command(['pricelist', 'harga', 'price'], async (ctx) => {
     const product = await findProduct(arg);
     if (product) return sendProductPricelist(ctx, product);
   }
-  return ctx.reply(pricelistMenuText(), pricelistMarkup());
+  return ctx.reply(pricelistMenuText(), pricelistMarkup(ctx));
 });
 
 bot.command(['admin', 'panggiladmin', 'max'], async (ctx) => {
@@ -1269,15 +1313,15 @@ bot.command(['kick', 'ban', 'mute', 'unban', 'unmute'], async (ctx) => {
 
 bot.command(['broadcast', 'notify', 'pengumuman'], async (ctx) => {
   if (!isOwner(ctx)) return;
-  if (!isPrivate(ctx)) return ctx.reply('Kirim pemberitahuan lewat chat pribadi bot ya.');
+  if (!isPrivate(ctx)) return ctx.reply('Kirim pemberitahuan lewat chat pribadi bot ya.', ownerNavMarkup('own:menu'));
   const arg = ctx.message.text.replace(/^\/\w+(@\S+)?\s*/i, '').trim();
   if (!arg) {
     pending.set(String(ctx.from.id), { type: 'broadcast' });
-    return ctx.reply(`📢 Kirim teks pemberitahuan yang mau disebar ke ${Object.keys(state.groups).length} grup.`);
+    return ctx.reply(`📢 Kirim teks pemberitahuan yang mau disebar ke ${Object.keys(state.groups).length} grup.`, ownerNavMarkup('own:menu'));
   }
   pending.set(String(ctx.from.id), { type: 'broadcastConfirm', data: { text: arg } });
   return ctx.reply(`📢 Preview pemberitahuan ke ${Object.keys(state.groups).length} grup:\n\n${arg}\n\nKirim sekarang?`,
-    Markup.inlineKeyboard([[Markup.button.callback('✅ Kirim', 'own:broadcast-send'), Markup.button.callback('❌ Batal', 'own:cancel')]]));
+    Markup.inlineKeyboard([[Markup.button.callback('✅ Kirim', 'own:broadcast-send'), Markup.button.callback('⬅️ Kembali', 'own:cancel')], [Markup.button.callback('🏠 Menu Utama', 'main:menu')]]));
 });
 
 bot.on('new_chat_members', async (ctx) => {
@@ -1294,18 +1338,21 @@ bot.on('callback_query', async (ctx) => {
   if (data.startsWith('mod:')) return handleModCallback(ctx, data);
   await ctx.answerCbQuery().catch(() => {});
 
-  if (data === 'list:menu') return ctx.reply(listText(), askAdminMarkup());
+  if (data === 'main:menu') { clearPending(ctx); return ctx.reply(mainMenuText(), mainMarkup(ctx)); }
+  if (data === 'list:menu') { clearPending(ctx); return ctx.reply(listText(), askAdminMarkup('main:menu')); }
   if (data.startsWith('list:item:')) {
     const item = data.slice('list:item:'.length);
     if (!LIST_ITEMS.includes(item)) return;
     const product = await findListProduct(item);
-    if (product) return sendProductPricelist(ctx, product);
-    return ctx.reply(listUnavailableText(item), askAdminMarkup());
+    if (product) return sendProductPricelist(ctx, product, 'list:menu');
+    return ctx.reply(listUnavailableText(item), askAdminMarkup('list:menu'));
   }
   if (data === 'pl:menu') {
-    return ctx.reply(pricelistMenuText(), pricelistMarkup());
+    clearPending(ctx);
+    return ctx.reply(pricelistMenuText(), pricelistMarkup(ctx));
   }
   if (data.startsWith('pl:')) {
+    clearPending(ctx);
     const category = data.slice(3);
     return sendCategoryPricelist(ctx, category);
   }
@@ -1314,9 +1361,9 @@ bot.on('callback_query', async (ctx) => {
     // Kalau total varian di semua pricelist cuma 1 (mis. cuma AM 1 tahun),
     // format langsung terisi varian itu.
     const all = allPricelistVariants();
-    if (all.length === 1) return sendOrderFormat(ctx, all[0].label);
-    pending.set('order:' + ctx.from.id, { type: 'order' });
-    await ctx.reply(orderHelpText(), orderQtyMarkup());
+    if (all.length === 1) return sendOrderFormat(ctx, all[0].label, undefined, 'pl:' + all[0].category);
+    pending.set('order:' + ctx.from.id, { type: 'order', data: { back: 'main:menu' } });
+    await ctx.reply(orderHelpText(), orderQtyMarkup('main:menu'));
     return ctx.reply(blankOrderFormat());
   }
   if (data.startsWith('order:var:')) {
@@ -1328,29 +1375,30 @@ bot.on('callback_query', async (ctx) => {
       ? parsePricelistVariants(category, state.pricelist[category])[parseInt(varIdxRaw, 10)]
       : null;
     if (!variant || variantHash(variant.label) !== hash) {
-      return ctx.reply('Pricelistnya baru berubah 🙏 Buka Pricelist lagi lalu tekan tombol Order variannya ya.', pricelistMarkup());
+      return ctx.reply('Pricelistnya baru berubah 🙏 Buka Pricelist lagi lalu tekan tombol Order variannya ya.', pricelistMarkup(ctx));
     }
-    return sendOrderFormat(ctx, variant.label);
+    return sendOrderFormat(ctx, variant.label, undefined, 'pl:' + category);
   }
   if (data.startsWith('order:qty:')) {
     const qty = parseInt(data.slice('order:qty:'.length), 10);
     if (![1, 2, 3, 4, 5].includes(qty)) return;
     const produk = pending.get('order:' + ctx.from.id)?.data?.produk || '';
-    return sendOrderFormat(ctx, produk, qty);
+    const back = pending.get('order:' + ctx.from.id)?.data?.back || 'main:menu';
+    return sendOrderFormat(ctx, produk, qty, back);
   }
   if (data.startsWith('order:process:') || data.startsWith('order:send:') || data.startsWith('order:done:') || data.startsWith('order:cancel:')) {
-    if (!isOwner(ctx)) return ctx.reply('Tombol ini khusus admin.');
+    if (!isOwner(ctx)) return ctx.reply('Tombol ini khusus admin.', navMarkup('main:menu'));
     const action = data.split(':')[1];
     const id = data.slice(('order:' + action + ':').length);
     const order = findOrder(id);
-    if (!order) return ctx.reply('Order #' + id + ' tidak ditemukan.');
-    if (!['baru', 'proses'].includes(order.status) || (action === 'process' && order.status === 'proses')) return ctx.reply('Order #' + id + ' statusnya sudah ' + order.status + '.');
+    if (!order) return ctx.reply('Order #' + id + ' tidak ditemukan.', ownerNavMarkup('own:orders'));
+    if (!['baru', 'proses'].includes(order.status) || (action === 'process' && order.status === 'proses')) return ctx.reply('Order #' + id + ' statusnya sudah ' + order.status + '.', ownerNavMarkup('own:orders'));
     if (action === 'process') { order.status = 'proses'; await saveState(); let qrSent = true; try { await bot.telegram.sendPhoto(order.buyerId, 'https://beast-store-ruddy.vercel.app/qr-dana.png', { caption: '🔄 Order #' + id + ' lagi dalam proses.' + String.fromCharCode(10) + String.fromCharCode(10) +
 
 'Produk/Tipe: ' + order.produk + String.fromCharCode(10) +
 'Jumlah order: x' + order.jumlah + String.fromCharCode(10) + String.fromCharCode(10) +
 
-'Silakan bayar pakai QR DANA ini, lalu kirim bukti pembayaran ke bot/admin ya. Terima kasih!' }); } catch (e) { qrSent = false; } return ctx.reply(qrSent ? '🔄 Order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') ditandai Dalam Proses. QR pembayaran DANA sudah dikirim ke pembeli.' : '🔄 Order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') ditandai Dalam Proses, tapi QR DANA gagal dikirim ke pembeli. Cek/kirim manual ya.'); } if (action === 'send') {
+'Silakan bayar pakai QR DANA ini, lalu kirim bukti pembayaran ke bot/admin ya. Terima kasih!' }); } catch (e) { qrSent = false; } return ctx.reply(qrSent ? '🔄 Order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') ditandai Dalam Proses. QR pembayaran DANA sudah dikirim ke pembeli.' : '🔄 Order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') ditandai Dalam Proses, tapi QR DANA gagal dikirim ke pembeli. Cek/kirim manual ya.', ownerNavMarkup('own:orders')); } if (action === 'send') {
       const auto = await trySendFromStock(ctx, order);
       if (auto.sent) {
         return ctx.reply('✅ Barang order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') sudah dikirim otomatis dari stok bot ke pembeli.\n🗃️ Stok ' + auto.product.name + ' terhapus ' + auto.qty + ', sisa ' + auto.product.items.length + '. Order selesai.', stockViewMarkup(auto.product));
@@ -1366,7 +1414,7 @@ bot.on('callback_query', async (ctx) => {
           : auto.reason === 'kosong'
             ? '⚠️ Stok ' + auto.product.name + ' lagi kosong (sisa 0).'
             : '⚠️ Order "' + order.produk + '" tidak cocok ke stok mana pun di bot.';
-      return ctx.reply(why + stockList + '\n\nAtau kirim manual saja: kirim teks account/produk buat order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') ke ' + order.nama + ' sekarang, atau foto, nanti bot teruskan ke pembeli.');
+      return ctx.reply(why + stockList + '\n\nAtau kirim manual saja: kirim teks account/produk buat order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') ke ' + order.nama + ' sekarang, atau foto, nanti bot teruskan ke pembeli.', ownerNavMarkup('own:orders'));
     }
     // Owner lagi tes sebagai pembeli: jangan kirim pesan yang sama 2x
     // ke chat yang sama, cukup 1 pesan konfirmasi.
@@ -1375,30 +1423,32 @@ bot.on('callback_query', async (ctx) => {
       order.status = 'selesai';
       await saveState();
       if (!ownerIsBuyer) await bot.telegram.sendMessage(order.buyerId, '✅ Order #' + id + ' selesai. Terima kasih sudah order di BEAST STORE 🙏').catch(() => {});
-      return ctx.reply('✅ Order #' + id + ' selesai.' + (ownerIsBuyer ? '' : ' Pembeli sudah dikabari.'));
+      return ctx.reply('✅ Order #' + id + ' selesai.' + (ownerIsBuyer ? '' : ' Pembeli sudah dikabari.'), ownerNavMarkup('own:orders'));
     }
     order.status = 'batal';
     await saveState();
     if (!ownerIsBuyer) await bot.telegram.sendMessage(order.buyerId, '🙏 Maaf, stok ga ada. Order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') dibatalkan.').catch(() => {});
-    return ctx.reply('❌ Order #' + id + ' dibatalkan, stok ga ada.' + (ownerIsBuyer ? '' : ' Pembeli sudah dikabari.'));
+    return ctx.reply('❌ Order #' + id + ' dibatalkan, stok ga ada.' + (ownerIsBuyer ? '' : ' Pembeli sudah dikabari.'), ownerNavMarkup('own:orders'));
   }
   if (data === 'call:admin') return callAdmin(ctx);
   if (!isOwner(ctx)) return;
-  if (data === 'own:menu') return ctx.reply(ownerMenuText(), ownerMarkup());
+  if (data === 'own:menu') { clearPending(ctx); return ctx.reply(ownerMenuText(), ownerMarkup()); }
   if (data === 'own:stock-menu') {
+    clearPending(ctx);
     return ctx.reply(stockMenuText(), stockMenuMarkup());
   }
   if (data === 'own:stock-add') {
     pending.set(String(ctx.from.id), { type: 'stockProduct' });
-    return ctx.reply('👑 Panel Owner › 🗃️ Stok Barang › ➕ Produk Baru\n\nTulis nama produk stoknya. Contoh: AM private 1 tahun\n\nKalau kamu tulis am / aligmation / alightmation saja, bot rapikan otomatis jadi AM private 1 tahun.');
+    return ctx.reply('👑 Panel Owner › 🗃️ Stok Barang › ➕ Produk Baru\n\nTulis nama produk stoknya. Contoh: AM private 1 tahun\n\nKalau kamu tulis am / aligmation / alightmation saja, bot rapikan otomatis jadi AM private 1 tahun.', ownerNavMarkup('own:stock-menu'));
   }
   if (data.startsWith('own:stock-addto:')) {
     const p = findStockProduct(data.slice('own:stock-addto:'.length));
     if (!p) return ctx.reply('Produk stoknya tidak ditemukan.', stockMenuMarkup());
     pending.set(String(ctx.from.id), { type: 'stockItems', data: { productId: p.id } });
-    return ctx.reply('👑 Panel Owner › 🗃️ Stok Barang › 📦 ' + p.name + ' (sisa ' + p.items.length + ')\n\nKirim account buat stok ini sekarang.\n\nBanyak account sekaligus bisa langsung tempel, 1 baris 1 account format email | link, bot pisahkan otomatis:\n\nemail1 | link1\nemail2 | link2\n\nKalau 1 account banyak baris (email, password, link), pisahkan antar-account pakai baris ---.');
+    return ctx.reply('👑 Panel Owner › 🗃️ Stok Barang › 📦 ' + p.name + ' (sisa ' + p.items.length + ')\n\nKirim account buat stok ini sekarang.\n\nBanyak account sekaligus bisa langsung tempel, 1 baris 1 account format email | link, bot pisahkan otomatis:\n\nemail1 | link1\nemail2 | link2\n\nKalau 1 account banyak baris (email, password, link), pisahkan antar-account pakai baris ---.', ownerNavMarkup('own:stock-view:' + p.id));
   }
   if (data.startsWith('own:stock-view:')) {
+    clearPending(ctx);
     const p = findStockProduct(data.slice('own:stock-view:'.length));
     if (!p) return ctx.reply('Produk stoknya tidak ditemukan.', stockMenuMarkup());
     return ctx.reply(stockViewText(p), stockViewMarkup(p));
@@ -1423,20 +1473,21 @@ bot.on('callback_query', async (ctx) => {
     const p = findStockProduct(data.slice('own:stock-del-all:'.length));
     if (!p) return ctx.reply('Produk stoknya tidak ditemukan.', stockMenuMarkup());
     return ctx.reply('Yakin hapus semua stok ' + p.name + ' (' + p.items.length + ' account)? Yang sudah dihapus tidak bisa balik.',
-      Markup.inlineKeyboard([[Markup.button.callback('✅ Ya, Hapus Semua', 'own:stock-del-all-yes:' + p.id), Markup.button.callback('❌ Batal', 'own:stock-view:' + p.id)]]));
+      Markup.inlineKeyboard([[Markup.button.callback('✅ Ya, Hapus Semua', 'own:stock-del-all-yes:' + p.id), Markup.button.callback('⬅️ Kembali', 'own:stock-view:' + p.id)], [Markup.button.callback('👑 Panel Owner', 'own:menu'), Markup.button.callback('🏠 Menu Utama', 'main:menu')]]));
   }
   if (data === 'own:pl-menu') {
+    clearPending(ctx);
     const cats = pricelistCategories();
     return ctx.reply(cats.length ? `🧾 EDIT PRICELIST\nKategori sekarang: ${cats.join(', ')}\n\nTekan ✏️ buat ganti isi pricelist kategori itu, atau ➕ Kategori Baru buat bikin kategori baru.` : '🧾 EDIT PRICELIST\nPricelist masih kosong. Tekan ➕ Kategori Baru, tulis nama kategorinya, terus tulis pricelistnya.', ownerPricelistMarkup());
   }
   if (data === 'own:pl-new') {
     pending.set(String(ctx.from.id), { type: 'plCategory' });
-    return ctx.reply('Tulis nama kategori baru. Contoh: Streaming');
+    return ctx.reply('Tulis nama kategori baru. Contoh: Streaming', ownerNavMarkup('own:pl-menu'));
   }
   if (data.startsWith('own:pl-edit:')) {
     const category = data.slice('own:pl-edit:'.length);
     pending.set(String(ctx.from.id), { type: 'plText', data: { category } });
-    return ctx.reply(`Kirim pricelist baru buat kategori ${category}. Tulis bebas, contoh:\n\n★ CapCut Pro\n◆ sharing 7d — Rp7.000\n◆ privat 7d — Rp10.000`);
+    return ctx.reply(`Kirim pricelist baru buat kategori ${category}. Tulis bebas, contoh:\n\n★ CapCut Pro\n◆ sharing 7d — Rp7.000\n◆ privat 7d — Rp10.000`, ownerNavMarkup('own:pl-menu'));
   }
   if (data.startsWith('own:pl-del:')) {
     const category = data.slice('own:pl-del:'.length);
@@ -1451,7 +1502,7 @@ bot.on('callback_query', async (ctx) => {
   }
   if (data === 'own:start-photo') {
     pending.set(String(ctx.from.id), { type: 'startPhoto' });
-    return ctx.reply('Kirim foto buat tampilan pas orang tekan Start bot.');
+    return ctx.reply('Kirim foto buat tampilan pas orang tekan Start bot.', ownerNavMarkup('own:menu'));
   }
   if (data === 'own:start-photo-del') {
     state.startPhoto = '';
@@ -1465,14 +1516,14 @@ bot.on('callback_query', async (ctx) => {
   }
   if (data === 'own:welcome-text') {
     pending.set(String(ctx.from.id), { type: 'welcomeText' });
-    return ctx.reply('Kirim teks welcome baru. Pakai {name} buat nama anggota baru.');
+    return ctx.reply('Kirim teks welcome baru. Pakai {name} buat nama anggota baru.', ownerNavMarkup('own:menu'));
   }
   if (data === 'own:welcome-photo') {
     pending.set(String(ctx.from.id), { type: 'welcomePhoto' });
-    return ctx.reply('Kirim foto welcome baru.');
+    return ctx.reply('Kirim foto welcome baru.', ownerNavMarkup('own:menu'));
   }
   if (data === 'own:welcome-preview') {
-    return sendWelcome(ctx, ctx.from);
+    return sendWelcome(ctx, ctx.from, true);
   }
   if (data === 'own:welcome-reset') {
     state.welcomeText = DEFAULT_WELCOME;
@@ -1482,6 +1533,7 @@ bot.on('callback_query', async (ctx) => {
     return ctx.reply('Welcome sudah direset.', ownerMarkup());
   }
   if (data === 'own:orders') {
+    clearPending(ctx);
     const newOrders = (state.orders || []).filter((order) => order.status === 'baru' || order.status === 'proses').slice(-10);
     if (!newOrders.length) return ctx.reply('📦 Belum ada order baru/dalam proses yang masuk.', ownerMarkup());
     await ctx.reply('📦 Order masuk terakhir (' + newOrders.length + ' order status baru/dalam proses):');
@@ -1490,15 +1542,15 @@ bot.on('callback_query', async (ctx) => {
       if (!order.forwarded) order.forwarded = true;
     }
     await saveState();
-    return;
+    return ctx.reply('⬅️ Kembali ke Panel Owner, atau 🏠 Menu Utama:', ownerNavMarkup('own:menu'));
   }
   if (data === 'own:broadcast') {
     pending.set(String(ctx.from.id), { type: 'broadcast' });
-    return ctx.reply(`📢 Kirim teks pemberitahuan yang mau disebar ke ${Object.keys(state.groups).length} grup.`);
+    return ctx.reply(`📢 Kirim teks pemberitahuan yang mau disebar ke ${Object.keys(state.groups).length} grup.`, ownerNavMarkup('own:menu'));
   }
   if (data === 'own:broadcast-send') {
     const item = pending.get(String(ctx.from.id));
-    if (!item?.data?.text) return ctx.reply('Pemberitahuannya sudah kedaluwarsa, buat lagi ya.');
+    if (!item?.data?.text) return ctx.reply('Pemberitahuannya sudah kedaluwarsa, buat lagi ya.', ownerMarkup());
     pending.delete(String(ctx.from.id));
     let ok = 0;
     for (const chatId of Object.keys(state.groups)) {
@@ -1521,17 +1573,17 @@ bot.on('photo', async (ctx) => {
   if (isOwner(ctx) && item?.type === 'orderSend') {
     const order = findOrder(item.data?.orderId);
     pending.delete(String(ctx.from.id));
-    if (!order) return ctx.reply('Ordernya tidak ditemukan.');
-    if (order.status !== 'baru' && order.status !== 'proses') return ctx.reply('Order #' + order.id + ' statusnya sudah ' + order.status + '.');
+    if (!order) return ctx.reply('Ordernya tidak ditemukan.', ownerNavMarkup('own:orders'));
+    if (order.status !== 'baru' && order.status !== 'proses') return ctx.reply('Order #' + order.id + ' statusnya sudah ' + order.status + '.', ownerNavMarkup('own:orders'));
     const caption = ctx.message.caption || '';
     try {
       await bot.telegram.sendPhoto(order.buyerId, ctx.message.photo.at(-1).file_id, { caption: '📦 Barang order #' + order.id + ' (' + order.produk + ' x' + order.jumlah + ')' + (caption ? '\n\n' + caption : '') + '\n\nTerima kasih sudah order di BEAST STORE 🙏' });
     } catch {
-      return ctx.reply('Gagal kirim foto ke pembeli order #' + order.id + ', coba lagi ya.');
+      return ctx.reply('Gagal kirim foto ke pembeli order #' + order.id + ', coba lagi ya.', ownerNavMarkup('own:orders'));
     }
     order.status = 'selesai';
     await saveState();
-    return ctx.reply('✅ Barang order #' + order.id + ' terkirim ke pembeli, order selesai.');
+    return ctx.reply('✅ Barang order #' + order.id + ' terkirim ke pembeli, order selesai.', ownerNavMarkup('own:orders'));
   }
   if (isOwner(ctx) && item?.type === 'startPhoto') {
     state.startPhoto = ctx.message.photo.at(-1).file_id;
@@ -1553,7 +1605,7 @@ bot.on('photo', async (ctx) => {
     const fileId = ctx.message.photo.at(-1).file_id;
     const buyer = ctx.from.username ? '@' + ctx.from.username : (ctx.from.first_name || '-');
     const note = ctx.message.caption ? '\n\nCatatan pembeli: ' + ctx.message.caption.slice(0, 500) : '';
-    const adminId = isOwner(ctx) ? String(ctx.from.id) : adminChatId(); if (isOwner(ctx) && !order) return ctx.reply('📷 Fotonya sudah diterima, tapi kamu belum punya order aktif (baru/dalam proses).');
+    const adminId = isOwner(ctx) ? String(ctx.from.id) : adminChatId(); if (isOwner(ctx) && !order) return ctx.reply('📷 Fotonya sudah diterima, tapi kamu belum punya order aktif (baru/dalam proses).', mainMarkup(ctx));
     if (order) {
       let forwarded = false;
       if (adminId) {
@@ -1565,9 +1617,9 @@ bot.on('photo', async (ctx) => {
           forwarded = true;
         } catch (e) { console.error('Gagal teruskan bukti pembayaran:', e?.message || e); }
       }
-      if (!forwarded) return ctx.reply('🧾 Bukti pembayaran order #' + order.id + ' sudah diterima, tapi bot gagal meneruskannya ke admin. Tolong hubungi admin ya, jangan kirim pembayaran lagi.');
+      if (!forwarded) return ctx.reply('🧾 Bukti pembayaran order #' + order.id + ' sudah diterima, tapi bot gagal meneruskannya ke admin. Tolong hubungi admin ya, jangan kirim pembayaran lagi.', mainMarkup(ctx));
       if (isOwner(ctx)) return; // foto bukti + tombolnya sudah jadi konfirmasi, jangan dobel
-      return ctx.reply('🧾 Bukti pembayaran order #' + order.id + ' sudah diterima dan diteruskan ke admin. Admin lagi cek, sabar ya, jangan rush 🙏');
+      return ctx.reply('🧾 Bukti pembayaran order #' + order.id + ' sudah diterima dan diteruskan ke admin. Admin lagi cek, sabar ya, jangan rush 🙏', mainMarkup(ctx));
     }
     if (adminId) {
       try {
@@ -1598,20 +1650,20 @@ bot.on('text', async (ctx) => {
     if (item.type === 'orderSend') {
       const order = findOrder(item.data?.orderId);
       pending.delete(String(ctx.from.id));
-      if (!order) return ctx.reply('Ordernya tidak ditemukan.');
-      if (order.status !== 'baru' && order.status !== 'proses') return ctx.reply('Order #' + order.id + ' statusnya sudah ' + order.status + '.');
+      if (!order) return ctx.reply('Ordernya tidak ditemukan.', ownerNavMarkup('own:orders'));
+      if (order.status !== 'baru' && order.status !== 'proses') return ctx.reply('Order #' + order.id + ' statusnya sudah ' + order.status + '.', ownerNavMarkup('own:orders'));
       try {
         await bot.telegram.sendMessage(order.buyerId, '📦 Barang order #' + order.id + ' (' + order.produk + ' x' + order.jumlah + '):\n\n' + text + '\n\nTerima kasih sudah order di BEAST STORE 🙏');
       } catch {
-        return ctx.reply('Gagal kirim barang ke pembeli order #' + order.id + ', coba lagi ya.');
+        return ctx.reply('Gagal kirim barang ke pembeli order #' + order.id + ', coba lagi ya.', ownerNavMarkup('own:orders'));
       }
       order.status = 'selesai';
       await saveState();
-      return ctx.reply('✅ Barang order #' + order.id + ' terkirim ke pembeli, order selesai.');
+      return ctx.reply('✅ Barang order #' + order.id + ' terkirim ke pembeli, order selesai.', ownerNavMarkup('own:orders'));
     }
     if (item.type === 'stockProduct') {
       const name = stockCanonicalName(text.slice(0, 60).trim());
-      if (!name) return ctx.reply('Nama produknya kosong, tulis lagi ya. Contoh: AM private 1 tahun');
+      if (!name) return ctx.reply('Nama produknya kosong, tulis lagi ya. Contoh: AM private 1 tahun', ownerNavMarkup('own:stock-menu'));
       mergeDuplicateStock();
       let p = stockProducts().find((x) => stockKey(x.name) === stockKey(name));
       if (!p) {
@@ -1620,7 +1672,7 @@ bot.on('text', async (ctx) => {
         await saveState();
       }
       pending.set(String(ctx.from.id), { type: 'stockItems', data: { productId: p.id } });
-      return ctx.reply('👑 Panel Owner › 🗃️ Stok Barang › 📦 ' + p.name + ' (sisa sekarang ' + p.items.length + ')\n\nSekarang kirim account-nya. Banyak account sekaligus bisa langsung tempel, 1 baris 1 account format email | link, bot pisahkan otomatis:\n\nemail1 | link1\nemail2 | link2\n\nKalau 1 account banyak baris (email, password, link), pisahkan antar-account pakai baris ---.');
+      return ctx.reply('👑 Panel Owner › 🗃️ Stok Barang › 📦 ' + p.name + ' (sisa sekarang ' + p.items.length + ')\n\nSekarang kirim account-nya. Banyak account sekaligus bisa langsung tempel, 1 baris 1 account format email | link, bot pisahkan otomatis:\n\nemail1 | link1\nemail2 | link2\n\nKalau 1 account banyak baris (email, password, link), pisahkan antar-account pakai baris ---.', ownerNavMarkup('own:stock-view:' + p.id));
     }
     if (item.type === 'stockItems') {
       const p = findStockProduct(item.data?.productId);
@@ -1643,7 +1695,7 @@ bot.on('text', async (ctx) => {
     if (item.type === 'plCategory') {
       const category = text.slice(0, 40);
       pending.set(String(ctx.from.id), { type: 'plText', data: { category } });
-      return ctx.reply(`Kategori: ${category}\n\nSekarang kirim pricelistnya. Tulis bebas, contoh:\n\n★ CapCut Pro\n◆ sharing 7d — Rp7.000\n◆ privat 7d — Rp10.000`);
+      return ctx.reply(`Kategori: ${category}\n\nSekarang kirim pricelistnya. Tulis bebas, contoh:\n\n★ CapCut Pro\n◆ sharing 7d — Rp7.000\n◆ privat 7d — Rp10.000`, ownerNavMarkup('own:pl-menu'));
     }
     if (item.type === 'plText') {
       state.pricelist[item.data.category] = text;
@@ -1654,7 +1706,7 @@ bot.on('text', async (ctx) => {
     if (item.type === 'broadcast') {
       pending.set(String(ctx.from.id), { type: 'broadcastConfirm', data: { text } });
       return ctx.reply(`📢 Preview pemberitahuan ke ${Object.keys(state.groups).length} grup:\n\n${text}\n\nKirim sekarang?`,
-        Markup.inlineKeyboard([[Markup.button.callback('✅ Kirim', 'own:broadcast-send'), Markup.button.callback('❌ Batal', 'own:cancel')]]));
+        Markup.inlineKeyboard([[Markup.button.callback('✅ Kirim', 'own:broadcast-send'), Markup.button.callback('⬅️ Kembali', 'own:cancel')], [Markup.button.callback('🏠 Menu Utama', 'main:menu')]]));
     }
   }
 
@@ -1664,7 +1716,7 @@ bot.on('text', async (ctx) => {
       pending.delete('order:' + ctx.from.id);
       return ctx.reply('Order dibatalkan.', mainMarkup(ctx));
     }
-    return submitOrder(ctx, parseOrderFormat(text), orderPending.data?.qty, orderPending.data?.produk);
+    return submitOrder(ctx, parseOrderFormat(text), orderPending.data?.qty, orderPending.data?.produk, orderPending.data?.back || 'main:menu');
   }
   if (/^(admin|max|panggil admin|admin max)$/i.test(text)) return callAdmin(ctx);
 
@@ -1673,7 +1725,7 @@ bot.on('text', async (ctx) => {
     const product = await findProduct(text);
     if (product) return sendProductPricelist(ctx, product);
     const listItem = text.toLowerCase();
-    if (LIST_ITEMS.includes(listItem)) return ctx.reply(listUnavailableText(listItem), askAdminMarkup());
+    if (LIST_ITEMS.includes(listItem)) return ctx.reply(listUnavailableText(listItem), askAdminMarkup('list:menu'));
   }
 });
 
