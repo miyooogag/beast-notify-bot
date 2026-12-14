@@ -47,6 +47,7 @@ let state = {
   pricelist: {},
   orders: [],
   stock: [], // [{id, name, items: [{id, text, addedAt}]}]
+  botMessages: {}, // chatId -> [messageId pesan menu bot terakhir, buat auto-clean]
   adminId: '',
 };
 const pending = new Map(); // ownerId -> {type, data}
@@ -66,7 +67,8 @@ async function loadState() {
       .maybeSingle();
     if (data?.description) {
       const parsed = JSON.parse(data.description);
-      state = { ...state, ...parsed, groups: parsed.groups || {}, pricelist: parsed.pricelist || {}, orders: Array.isArray(parsed.orders) ? parsed.orders.slice(-100) : [], stock: Array.isArray(parsed.stock) ? parsed.stock.filter((p) => p && p.id && p.name && Array.isArray(p.items)) : [], adminId: parsed.adminId ? String(parsed.adminId) : '', startPhoto: parsed.startPhoto || state.startPhoto };
+      state = { ...state, ...parsed, groups: parsed.groups || {}, pricelist: parsed.pricelist || {}, orders: Array.isArray(parsed.orders) ? parsed.orders.slice(-100) : [], stock: Array.isArray(parsed.stock) ? parsed.stock.filter((p) => p && p.id && p.name && Array.isArray(p.items)) : [], botMessages: parsed.botMessages && typeof parsed.botMessages === 'object' ? parsed.botMessages : {}, adminId: parsed.adminId ? String(parsed.adminId) : '', startPhoto: parsed.startPhoto || state.startPhoto };
+      if (mergeDuplicateStock()) await saveState();
     }
   } catch (error) {
     console.error('loadState gagal', error.message);
@@ -141,33 +143,46 @@ function rememberGroup(ctx) {
 // pembayaran, QR, barang) memang tidak lewat sini, jadi selalu aman.
 // Beberapa pesan dalam satu aksi (mis. bantuan order + format kosong) dianggap
 // satu batch: tidak saling menghapus, batch berikutnya yang menghapus semuanya.
-// Catatan: ingatan ini di memori proses; setelah bot restart, pesan lama yang
-// belum terhapus tidak teringat lagi (pesan baru berikutnya mulai bersih lagi).
-const lastBotMessages = new Map(); // chatId -> [messageId pesan bot yang boleh dihapus]
+// ID pesan terakhir persisten di state, jadi setelah restart/deploy pesan
+// menu lama tetap terhapus saat bot mengirim pesan baru.
+// ID pesan menu bot terakhir disimpan di state (persisten), jadi auto-clean
+// tetap jalan walau bot habis restart/deploy.
+function lastBotMessages() {
+  if (!state.botMessages || typeof state.botMessages !== 'object') state.botMessages = {};
+  return state.botMessages;
+}
 
 function isImportantBotMessage(text, extra) {
   const buttons = extra?.reply_markup?.inline_keyboard?.flat() || [];
   if (buttons.some((b) => /^(mod:|order:(process|send|done|cancel):)/.test(b.callback_data || ''))) return true;
   const t = String(text || '');
-  return /ORDER BARU #|BUKTI PEMBAYARAN|FOTO DARI PEMBELI|PANGGILAN ADMIN|order baru yang belum diteruskan|Order masuk terakhir|Bukti pembayaran order #|Order #[a-z0-9]+ (diterima|selesai|dibatalkan|statusnya|tidak ditemukan)|ditandai Dalam Proses|sudah dikirim otomatis dari stok|Kirim manual saja:|Barang order #|terkirim ke pembeli, order selesai|Gagal kirim (foto|barang) ke pembeli|dikeluarkan otomatis karena spam|dilarang spam promosi|Spam dari .* sudah dihapus|Pesan spam sudah dihapus|Sudah dikeluarkan dari grup|Sudah diban permanen|Ban sudah dicabut|Sudah dibisukan|Sudah bisa chat lagi|Orang itu admin grup|Pastikan bot admin/i.test(t);
+  // Hanya pesan yang memang harus tetap ada. Konfirmasi status (selesai/
+  // dibatalkan/dalam proses/stok kosong/bukti diterima) TIDAK penting:
+  // pesan berikutnya menghapusnya, jadi chat owner tidak menumpuk dobel.
+  return /ORDER BARU #|BUKTI PEMBAYARAN|FOTO DARI PEMBELI|PANGGILAN ADMIN|order baru yang belum diteruskan/i.test(t);
 }
 
 async function trackCleanMessage(ctx, chatId, sent) {
   if (!sent?.message_id) return sent;
   const key = String(chatId);
+  const store = lastBotMessages();
   if (!ctx.state.cleanBatchStarted) {
     ctx.state.cleanBatchStarted = true;
-    const previous = lastBotMessages.get(key) || [];
-    lastBotMessages.set(key, []);
+    const previous = store[key] || [];
+    store[key] = [];
     // Hapus pesan bot sebelumnya setelah pesan baru berhasil terkirim,
     // supaya kalau kiriman baru gagal, pesan lama tidak ikut hilang.
     await Promise.all(previous
       .filter((id) => id !== sent.message_id)
       .map((id) => bot.telegram.deleteMessage(chatId, id).catch(() => {})));
   }
-  const current = lastBotMessages.get(key) || [];
+  const current = store[key] || [];
   current.push(sent.message_id);
-  lastBotMessages.set(key, current.slice(-10));
+  store[key] = current.slice(-10);
+  // Batasi ingatan chat biar state tidak membengkak.
+  const chatIds = Object.keys(store);
+  if (chatIds.length > 30) for (const old of chatIds.slice(0, chatIds.length - 30)) delete store[old];
+  await saveState();
   return sent;
 }
 
@@ -510,31 +525,36 @@ function stockTotal() {
 }
 function stockMenuText() {
   const products = stockProducts();
+  const head = '👑 Panel Owner › 🗃️ Stok Barang';
   if (!products.length) {
-    return '📦 STOK BARANG\n\nBelum ada stok. Tekan ➕ Tambah Stok, tulis nama produknya (contoh: AM private 1 tahun), lalu kirim account-nya.\n\nNanti pas order masuk dan kamu tekan 📦 Kirim Barang, bot ambil stok itu, kirim ke pembeli, terus stoknya dihapus dari bot biar tidak terkirim ulang.';
+    return head + '\n\nBelum ada stok. Caranya:\n1. Tekan ➕ Tambah Produk Stok Baru\n2. Tulis nama produknya, contoh: AM private 1 tahun\n3. Kirim account-nya (banyak sekaligus bisa, 1 baris 1 account)\n\nNanti pas order masuk dan kamu tekan 📦 Kirim Barang, bot ambil stok itu, kirim ke pembeli, terus stoknya dihapus dari bot biar tidak terkirim ulang.';
   }
-  const lines = ['📦 STOK BARANG', ''];
-  for (const p of products) lines.push(`• ${p.name} — sisa ${p.items.length}`);
-  lines.push('', `Total stok: ${stockTotal()}`, '', 'Tekan 👁️ Lihat Stok buat lihat sisa, tambah, atau hapus stok produk itu.');
+  const lines = [head, '', 'Pilih produk di bawah buat lihat sisa stok, tambah, atau hapus stoknya:', ''];
+  products.forEach((p, i) => lines.push(`${i + 1}. 📦 ${p.name} — sisa ${p.items.length}`));
+  lines.push('', `Total semua stok: ${stockTotal()} account`);
   return lines.join('\n');
 }
 function stockMenuMarkup() {
   const rows = stockProducts().map((p) => [
-    Markup.button.callback(`👁️ Lihat Stok: ${p.name.slice(0, 28)} (${p.items.length})`, `own:stock-view:${p.id}`),
+    Markup.button.callback(`📦 ${p.name.slice(0, 34)} — sisa ${p.items.length}`, `own:stock-view:${p.id}`),
   ]);
-  rows.push([Markup.button.callback('➕ Tambah Stok', 'own:stock-add')]);
+  rows.push([Markup.button.callback('➕ Tambah Produk Stok Baru', 'own:stock-add')]);
   rows.push([Markup.button.callback('⬅️ Panel Owner', 'own:menu')]);
   return Markup.inlineKeyboard(rows);
 }
 function stockViewMarkup(p) {
   return Markup.inlineKeyboard([
-    [Markup.button.callback('➕ Tambah Stok', `own:stock-addto:${p.id}`)],
+    [Markup.button.callback('➕ Tambah Stok ke Produk Ini', `own:stock-addto:${p.id}`)],
     [Markup.button.callback('🗑️ Hapus Stok (1)', `own:stock-del-one:${p.id}`), Markup.button.callback('🗑️ Hapus Semua Stok', `own:stock-del-all:${p.id}`)],
-    [Markup.button.callback('⬅️ Stok Barang', 'own:stock-menu')],
+    [Markup.button.callback('⬅️ Daftar Stok Barang', 'own:stock-menu'), Markup.button.callback('⬅️ Panel Owner', 'own:menu')],
   ]);
 }
 function stockViewText(p) {
-  return `📦 ${p.name}\n\nSisa stok: ${p.items.length}\n\nIsi account tidak ditampilkan di sini biar aman. Pas order produk ini dan kamu tekan 📦 Kirim Barang, bot kirim 1 stok ke pembeli lalu menghapusnya dari data bot.`;
+  const isAm = stockNorm(p.name).startsWith('alight motion');
+  return '👑 Panel Owner › 🗃️ Stok Barang › 📦 ' + p.name +
+    '\n\nSisa stok: ' + p.items.length + ' account' +
+    (isAm ? '\n\nOrder yang cocok ke stok ini: am / aligmation / alightmation / AM private 1 tahun.' : '') +
+    '\n\nIsi account tidak ditampilkan di sini biar aman (cuma owner yang bisa akses menu ini). Pas order produk ini dan kamu tekan 📦 Kirim Barang, bot kirim stok ke pembeli lalu menghapusnya dari data bot biar tidak terkirim ulang.';
 }
 function parseStockItems(text) {
   const raw = String(text || '').trim();
@@ -567,7 +587,7 @@ function parseStockItems(text) {
 function stockNorm(value) {
   let s = ' ' + normalizeName(value) + ' ';
   const swaps = [
-    [/\b(am|alightmotion|alightmation)\b/g, 'alight motion'],
+    [/\b(alight motion|alightmotion|alightmation|aligmation|aligmotion|alight|am)\b/g, 'alight motion'],
     [/\bcc\b/g, 'capcut'],
     [/\byt\b/g, 'youtube'],
     [/\bspo\b/g, 'spotify'],
@@ -584,14 +604,48 @@ function stockNorm(value) {
   for (const [re, to] of swaps) s = s.replace(re, to);
   return s.trim().replace(/\s+/g, ' ');
 }
+// Nama stok baku: "am" / "aligmation" / "alightmation" saja = AM private 1 tahun
+// (satu-satunya varian AM di toko), biar akses stoknya jelas dan tidak dobel.
+function stockCanonicalName(name) {
+  const norm = stockNorm(name);
+  if (norm === 'alight motion' || norm === 'alight motion private' || norm === 'alight motion private 1 tahun' || norm === 'alight motion 1 tahun') {
+    return 'AM private 1 tahun';
+  }
+  return String(name || '').trim();
+}
+function stockKey(name) {
+  return stockNorm(stockCanonicalName(name));
+}
+// Gabungkan produk stok yang sebenarnya sama (mis. "am" dan "AM private
+// 1 tahun" yang terlanjur dibuat terpisah) jadi satu, itemnya digabung.
+function mergeDuplicateStock() {
+  if (!Array.isArray(state.stock)) { state.stock = []; return false; }
+  const byKey = new Map();
+  let changed = false;
+  for (const p of state.stock) {
+    const canonical = stockCanonicalName(p.name);
+    if (canonical !== p.name) { p.name = canonical; changed = true; }
+    const key = stockKey(p.name);
+    const existing = byKey.get(key);
+    if (existing) {
+      existing.items.push(...p.items);
+      changed = true;
+    } else {
+      byKey.set(key, p);
+    }
+  }
+  if (changed) state.stock = [...byKey.values()];
+  return changed;
+}
 function stockMatchForOrder(order) {
-  const target = stockNorm(order.produk);
+  // Order cuma tulis "am"/"aligmation" = AM private 1 tahun.
+  const target = stockKey(order.produk);
   if (!target) return null;
   const targetTokens = new Set(target.split(' '));
   let best = null;
   let second = 0;
   for (const p of stockProducts()) {
-    const name = stockNorm(p.name);
+    const name = stockKey(p.name);
     let score = 0;
     if (name === target) score = 100;
     else if (name && ((' ' + target + ' ').includes(' ' + name + ' ') || (' ' + name + ' ').includes(' ' + target + ' '))) score = 90;
@@ -604,12 +658,13 @@ function stockMatchForOrder(order) {
     else if (score > second) second = score;
   }
   if (!best || best.score < 50) return null;
-  if (best.score < 90 && second >= best.score) return null; // ambigu, jangan asal kirim
+  if (best.score < 100 && second >= best.score) return null; // ambigu (2 varian sama cocok), jangan asal kirim
   return best.product;
 }
 async function trySendFromStock(ctx, order) {
   const product = stockMatchForOrder(order);
-  if (!product || !product.items.length) return { sent: false, reason: 'empty', product };
+  if (!product) return { sent: false, reason: 'tidak-cocok', product: null };
+  if (!product.items.length) return { sent: false, reason: 'kosong', product };
   const qty = Math.max(1, Number(order.jumlah) || 1);
   if (product.items.length < qty) return { sent: false, reason: 'kurang', product };
   const taken = product.items.splice(0, qty);
@@ -631,7 +686,7 @@ async function trySendFromStock(ctx, order) {
 // ===== akhir stok barang =====
 
 const ALIASES = [
-  [/^(am|alightmotion|alightmation|alight motion)$/i, /alight/i],
+  [/^(am|alightmotion|alightmation|aligmation|alight motion)$/i, /alight|am/i],
   [/^(capcut|cc)$/i, /capcut/i],
   [/^(canva)$/i, /canva/i],
   [/^(neflix|netflix|nf)$/i, /neflix|netflix/i],
@@ -663,7 +718,8 @@ function nameHasPhrase(name, phrase) {
   return (' ' + name + ' ').includes(' ' + phrase + ' ');
 }
 const PRODUCT_ALIASES = {
-  am: ['alight motion', 'alightmation', 'alight'],
+  am: ['alight motion', 'alightmation', 'aligmation', 'alight'],
+  aligmation: ['alightmation', 'alight motion', 'alight'],
   alightmotion: ['alight motion', 'alightmation', 'alight'],
   alightmation: ['alightmation', 'alight motion', 'alight'],
   cc: ['capcut'],
@@ -698,13 +754,172 @@ async function findProduct(keyword) {
 function orderQtyMarkup() {
   return Markup.inlineKeyboard([[1, 2, 3, 4, 5].map((n) => Markup.button.callback(String(n), 'order:qty:' + n))]);
 }
-function blankOrderFormat(qty) {
-  const lines = ['📦 FORMAT ORDER BEAST STORE', '━━━━━━━━━━━━━━', 'Nama :', 'Produk/Tipe :'];
+// ===== Tombol order per varian pricelist =====
+// Pricelist owner ditulis bebas, jadi varian dibaca dari baris yang ada
+// harganya (Rp...). Tiap baris harga = 1 varian = 1 tombol Order.
+// Kalau kategori cuma punya 1 varian, format order langsung terisi
+// produk/varian/harga, pembeli tinggal isi nama + jumlah.
+function cleanPricelistLine(line) {
+  return String(line || '')
+    .replace(/[˗ˏˋˎˊ˗༺༻✦★◆◇•·▪▸►➤┈╰╮╭╯│|]/g, ' ')
+    .replace(/^[\s\-–—:=+*>#]+/, '')
+    .replace(/[\s\-–—:=+*>#]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+function parsePricelistVariants(category, text) {
+  const variants = [];
+  let subheading = '';
+  const catNorm = normalizeName(category);
+  for (const rawLine of String(text || '').split('\n')) {
+    const raw = rawLine.trim();
+    if (!raw) continue;
+    const priceMatch = raw.match(/rp\s*[\d][\d.,]*/i) || raw.match(/\b\d+(?:[.,]\d+)?\s*(?:rb|ribu|k)\b/i);
+    if (!priceMatch) {
+      // Baris tanpa harga: bisa jadi subjudul kelompok varian, contoh
+      // "༺ Member ༻" atau "Sharing:" — dipakai buat melengkapi nama varian.
+      const head = cleanPricelistLine(raw.replace(/:$/, ''));
+      const headNorm = normalizeName(head);
+      if (head && head.length <= 40 && headNorm && headNorm !== catNorm &&
+          !/store maxx|beast store|tanya|stock|stok|harga bisa|garansi|syarat|ketentuan|catatan|note/i.test(head) &&
+          (/[༺༻]/.test(raw) || /:$/.test(raw) || /^[★✦]/.test(raw))) {
+        subheading = /^[★✦]/.test(raw) && !/[༺༻]/.test(raw) ? '' : head;
+      }
+      continue;
+    }
+    const price = /^rp/i.test(priceMatch[0])
+      ? priceMatch[0].replace(/\s+/g, '').replace(/^rp/i, 'Rp')
+      : 'Rp' + Math.round(parseFloat(priceMatch[0].replace(',', '.')) * 1000).toLocaleString('id-ID');
+    let label = cleanPricelistLine(raw.replace(priceMatch[0], ' '));
+    label = label.replace(/\b(harga|price)\b\s*:?/gi, '').replace(/\s+/g, ' ').trim();
+    if (/^(mulai|start|from)$/i.test(label)) label = '';
+    const parts = [];
+    const seen = new Set();
+    const pushPart = (part) => {
+      const norm = normalizeName(part);
+      if (!norm || seen.has(norm)) return;
+      // Jangan dobel: "AM" + "AM private 1 tahun" cukup yang panjang saja.
+      for (const old of [...seen]) {
+        if ((' ' + norm + ' ').includes(' ' + old + ' ')) { seen.delete(old); }
+        else if ((' ' + old + ' ').includes(' ' + norm + ' ')) return;
+      }
+      seen.add(norm);
+      parts.push(part.trim());
+    };
+    // Nama kategori yang sudah lengkap (mis. "AM private 1 tahun") dipakai
+    // apa adanya; kategori pendek (mis. "AM") digabung sama variannya.
+    pushPart(category);
+    if (subheading) pushPart(subheading);
+    if (label) pushPart(label);
+    // Buang bagian pendek yang sudah terkandung di bagian lain.
+    const kept = parts.filter((part, i) => !parts.some((other, j) =>
+      j !== i && (' ' + normalizeName(other) + ' ').includes(' ' + normalizeName(part) + ' ')));
+    const name = kept.join(' ').replace(/\s+/g, ' ').trim() || category;
+    variants.push({ name, price, label: name + ' (' + price + ')' });
+  }
+  // Pricelist tanpa harga sama sekali: baris bullet dianggap varian.
+  if (!variants.length) {
+    for (const rawLine of String(text || '').split('\n')) {
+      const raw = rawLine.trim();
+      if (!/^[◆◇•·▪▸►\-–—*]/.test(raw)) continue;
+      const label = cleanPricelistLine(raw);
+      if (!label || /tanya|stock|stok/i.test(label)) continue;
+      const name = normalizeName(label).startsWith(catNorm) ? label : category + ' ' + label;
+      variants.push({ name, price: '', label: name });
+    }
+  }
+  return variants.slice(0, 30);
+}
+function variantHash(label) {
+  let h = 0;
+  for (const ch of String(label)) h = ((h * 31) + ch.charCodeAt(0)) >>> 0;
+  return h.toString(36);
+}
+function allPricelistVariants() {
+  return pricelistCategories().flatMap((category, catIdx) =>
+    parsePricelistVariants(category, state.pricelist[category])
+      .map((variant, varIdx) => ({ ...variant, category, catIdx, varIdx })));
+}
+function variantOrderMarkup(category, ctx) {
+  const catIdx = pricelistCategories().indexOf(category);
+  if (catIdx < 0) return mainMarkup(ctx);
+  const variants = parsePricelistVariants(category, state.pricelist[category]);
+  if (!variants.length) return mainMarkup(ctx);
+  const rows = variants.map((variant, varIdx) => [
+    Markup.button.callback(
+      ('📦 Order: ' + variant.name + (variant.price ? ' — ' + variant.price : '')).slice(0, 60),
+      'order:var:' + catIdx + ':' + varIdx + ':' + variantHash(variant.label)),
+  ]);
+  rows.push([Markup.button.callback('📋 Daftar List', 'list:menu'), Markup.button.callback('⚡ Pricelist', 'pl:menu')]);
+  rows.push([Markup.button.callback('📣 Panggil Admin', 'call:admin')]);
+  if (isOwner(ctx)) rows.push([Markup.button.callback('👑 Panel Owner', 'own:menu')]);
+  return Markup.inlineKeyboard(rows);
+}
+function productOrderMarkup(product, ctx) {
+  if (product && product.customText && pricelistCategories().includes(product.name)) {
+    return variantOrderMarkup(product.name, ctx);
+  }
+  return mainMarkup(ctx);
+}
+function singleVariantOf(category) {
+  const variants = parsePricelistVariants(category, (state.pricelist || {})[category]);
+  return variants.length === 1 ? variants[0] : null;
+}
+async function sendOrderFormat(ctx, produk, qty) {
+  // Tombol varian = order baru: jumlah tidak nyangkut dari order sebelumnya.
+  // Tombol jumlah meneruskan produk terisi lewat parameter produk.
+  const finalQty = qty;
+  const finalProduk = produk || '';
+  pending.set('order:' + ctx.from.id, { type: 'order', data: { qty: finalQty, produk: finalProduk } });
+  await ctx.reply(orderHelpText(finalQty, finalProduk), finalQty ? undefined : orderQtyMarkup());
+  return ctx.reply(blankOrderFormat(finalQty, finalProduk));
+}
+// Kalau kategori cuma 1 variasi, format langsung terisi tanpa pilih-pilih.
+async function maybeSendSingleVariantFormat(ctx, category) {
+  const single = singleVariantOf(category);
+  if (!single) return false;
+  await sendOrderFormat(ctx, single.label);
+  return true;
+}
+// Kirim pricelist 1 kategori/produk lengkap tombol Order per varian;
+// kalau cuma 1 variasi, format terisi langsung menyusul di bawahnya.
+async function sendCategoryPricelist(ctx, category) {
+  const text = (state.pricelist || {})[category];
+  if (!text) return ctx.reply('Kategori ini lagi kosong.');
+  await ctx.reply(`⚡━━━ PRICELIST ${category.toUpperCase()} ━━━⚡\n\n${text}`, variantOrderMarkup(category, ctx));
+  if (await maybeSendSingleVariantFormat(ctx, category)) return;
+}
+async function sendProductPricelist(ctx, product) {
+  await ctx.reply(productText(product), productOrderMarkup(product, ctx));
+  if (product.customText && pricelistCategories().includes(product.name)) {
+    await maybeSendSingleVariantFormat(ctx, product.name);
+  }
+}
+// ===== akhir tombol order per varian =====
+function blankOrderFormat(qty, produk) {
+  const lines = ['📦 FORMAT ORDER BEAST STORE', '━━━━━━━━━━━━━━', 'Nama :', 'Produk/Tipe : ' + (produk || '')];
   if (!qty) lines.push('Jumlah :');
   lines.push('Catatan :', '━━━━━━━━━━━━━━');
   return lines.join('\n');
 }
-function orderHelpText(qty) {
+function orderHelpText(qty, produk) {
+  if (produk) {
+    const lines = [
+      '📦 ORDER BEAST STORE',
+      '',
+      'Produknya sudah terisi: ' + produk,
+      qty
+        ? 'Jumlah dipilih: ' + qty + '. Salin format di pesan berikutnya, isi nama saja, lalu kirim.'
+        : 'Salin format di pesan berikutnya, isi nama + jumlah saja, lalu kirim. Atau tekan tombol jumlah cepat di bawah.',
+      '',
+      'Contoh terisi:',
+      'Nama : Budi',
+      'Produk/Tipe : ' + produk,
+    ];
+    if (!qty) lines.push('Jumlah : 1');
+    lines.push('Catatan : -', '', 'Ketik batal buat membatalkan.');
+    return lines.join('\n');
+  }
   const lines = [
     '📦 ORDER BEAST STORE',
     '',
@@ -715,11 +930,11 @@ function orderHelpText(qty) {
     'Produk/Tipe : CapCut Pro 7 hari',
   ];
   if (!qty) lines.push('Jumlah : 2');
-  lines.push('Catatan : sharing', '', 'Tulis tipe produknya sendiri ya. Ketik batal buat membatalkan.');
+  lines.push('Catatan : sharing', '', 'Tips: buka Pricelist lalu tekan tombol Order di varian yang kamu mau, formatnya langsung terisi produk/varian/harga. Ketik batal buat membatalkan.');
   return lines.join('\n');
 }
-function orderFormatText(qty) {
-  return blankOrderFormat(qty);
+function orderFormatText(qty, produk) {
+  return blankOrderFormat(qty, produk);
 }
 function parseOrderFormat(text) {
   const fields = {};
@@ -748,7 +963,7 @@ function adminOrderText(order) {
     'Pembeli: ' + (order.buyerUsername ? '@' + order.buyerUsername : order.buyerName) + ' (' + order.buyerId + ')',
     'Chat: ' + (order.chatId || '-'),
     'Status: ' + order.status,
-    (() => { const p = stockMatchForOrder(order); return p ? 'Stok bot: ' + p.name + ' sisa ' + p.items.length + ' (tekan Kirim Barang = auto kirim + stok terhapus)' : 'Stok bot: kosong/tidak cocok (Kirim Barang = kirim manual)'; })(),
+    (() => { const p = stockMatchForOrder(order); return p ? '🗃️ Stok bot: ' + p.name + ' — sisa ' + p.items.length + ' ✅ cocok (tekan Kirim Barang = auto kirim + stok terhapus)' : '🗃️ Stok bot: ⚠️ tidak ada yang cocok/kosong (cek Panel Owner › Stok Barang; Kirim Barang = kirim manual)'; })(),
   ].join('\n');
 }
 async function forwardOrderToAdmin(order, target) {
@@ -785,11 +1000,17 @@ function adminOrderMarkup(id) {
     [Markup.button.callback('✅ Selesai', 'order:done:' + id), Markup.button.callback('❌ Batal • Stok Ga Ada', 'order:cancel:' + id)],
   ]);
 }
-async function submitOrder(ctx, fields, qty) {
+async function submitOrder(ctx, fields, qty, produkTerisi) {
   const jumlah = qty || fields.jumlah;
+  // Produk dari tombol varian tetap dipakai walau baris Produk/Tipe
+  // kehapus/kosong pas pembeli menyalin format.
+  if (!fields.produk && produkTerisi) fields.produk = produkTerisi;
+  // Pembeli tulis "am"/"aligmation" saja -> rapikan jadi nama baku,
+  // biar cocok ke stok AM private 1 tahun dan tidak membingungkan.
+  if (fields.produk) fields.produk = stockCanonicalName(fields.produk);
   if (!fields.nama || !fields.produk || !jumlah || Number.isNaN(jumlah) || jumlah < 1) {
-    await ctx.reply('Formatnya kurang lengkap 🙏\n\n' + orderHelpText(qty), qty ? undefined : orderQtyMarkup());
-    return ctx.reply(blankOrderFormat(qty));
+    await ctx.reply('Formatnya kurang lengkap 🙏\n\n' + orderHelpText(qty, fields.produk || produkTerisi), qty ? undefined : orderQtyMarkup());
+    return ctx.reply(blankOrderFormat(qty, fields.produk || produkTerisi));
   }
   const order = {
     id: crypto.randomBytes(3).toString('hex'),
@@ -835,17 +1056,26 @@ function mainMarkup(ctx) {
 }
 
 function ownerMarkup() {
+  const activeOrders = (state.orders || []).filter((o) => o.status === 'baru' || o.status === 'proses').length;
   return Markup.inlineKeyboard([
+    [Markup.button.callback('🗃️ Stok Barang' + (stockTotal() ? ' (' + stockTotal() + ')' : ''), 'own:stock-menu'),
+     Markup.button.callback('📦 Order Masuk' + (activeOrders ? ' (' + activeOrders + ')' : ''), 'own:orders')],
+    [Markup.button.callback('🧾 Edit Pricelist', 'own:pl-menu'), Markup.button.callback('📢 Kirim Pemberitahuan', 'own:broadcast')],
     [Markup.button.callback(state.welcomeEnabled ? '🟢 Welcome: ON' : '🔴 Welcome: OFF', 'own:welcome-toggle')],
     [Markup.button.callback('✏️ Ganti Teks Welcome', 'own:welcome-text'), Markup.button.callback('🖼️ Ganti Foto Welcome', 'own:welcome-photo')],
     [Markup.button.callback('👁️ Preview Welcome', 'own:welcome-preview'), Markup.button.callback('↩️ Reset Welcome', 'own:welcome-reset')],
-    [Markup.button.callback('📢 Kirim Pemberitahuan', 'own:broadcast')],
-    [Markup.button.callback('📦 Order Masuk', 'own:orders')],
-    [Markup.button.callback('🗃️ Stok Barang' + (stockTotal() ? ' (' + stockTotal() + ')' : ''), 'own:stock-menu')],
-    [Markup.button.callback('🧾 Edit Pricelist', 'own:pl-menu')],
     [Markup.button.callback('🖼️ Ganti Foto Start', 'own:start-photo'), Markup.button.callback('🗑️ Hapus Foto Start', 'own:start-photo-del')],
     [Markup.button.callback('⚡ Pricelist', 'pl:menu')],
   ]);
+}
+function ownerMenuText() {
+  const activeOrders = (state.orders || []).filter((o) => o.status === 'baru' || o.status === 'proses').length;
+  const lines = ['👑 PANEL OWNER BEAST STORE', ''];
+  lines.push('🗃️ Stok Barang: ' + stockTotal() + ' account');
+  for (const p of stockProducts()) lines.push('   • ' + p.name + ' — sisa ' + p.items.length);
+  lines.push('📦 Order aktif (baru/dalam proses): ' + activeOrders);
+  lines.push('', 'Akses stok: Panel Owner › 🗃️ Stok Barang › pilih produknya.');
+  return lines.join('\n');
 }
 
 
@@ -988,7 +1218,7 @@ bot.command(['pricelist', 'harga', 'price'], async (ctx) => {
   const arg = ctx.message.text.replace(/^\/\w+(@\S+)?\s*/i, '').trim();
   if (arg) {
     const product = await findProduct(arg);
-    if (product) return ctx.reply(productText(product), mainMarkup(ctx));
+    if (product) return sendProductPricelist(ctx, product);
   }
   return ctx.reply(pricelistMenuText(), pricelistMarkup());
 });
@@ -1001,10 +1231,10 @@ bot.command(['admin', 'panggiladmin', 'max'], async (ctx) => {
 bot.command('owner', async (ctx) => {
   if (!isOwner(ctx)) return; // panel owner disembunyikan dari orang lain
   if (!isPrivate(ctx)) {
-    await sendCleanMessage(ctx, ctx.from.id, '👑 PANEL OWNER BEAST STORE', ownerMarkup()).catch(() => {});
+    await sendCleanMessage(ctx, ctx.from.id, ownerMenuText(), ownerMarkup()).catch(() => {});
     return;
   }
-  return ctx.reply('👑 PANEL OWNER BEAST STORE', ownerMarkup());
+  return ctx.reply(ownerMenuText(), ownerMarkup());
 });
 
 bot.command(['kick', 'ban', 'mute', 'unban', 'unmute'], async (ctx) => {
@@ -1069,7 +1299,7 @@ bot.on('callback_query', async (ctx) => {
     const item = data.slice('list:item:'.length);
     if (!LIST_ITEMS.includes(item)) return;
     const product = await findListProduct(item);
-    if (product) return ctx.reply(productText(product), mainMarkup(ctx));
+    if (product) return sendProductPricelist(ctx, product);
     return ctx.reply(listUnavailableText(item), askAdminMarkup());
   }
   if (data === 'pl:menu') {
@@ -1077,22 +1307,36 @@ bot.on('callback_query', async (ctx) => {
   }
   if (data.startsWith('pl:')) {
     const category = data.slice(3);
-    const text = (state.pricelist || {})[category];
-    if (!text) return ctx.reply('Kategori ini lagi kosong.');
-    return ctx.reply(`⚡━━━ PRICELIST ${category.toUpperCase()} ━━━⚡\n\n${text}`, mainMarkup(ctx));
+    return sendCategoryPricelist(ctx, category);
   }
 
   if (data === 'order:start') {
+    // Kalau total varian di semua pricelist cuma 1 (mis. cuma AM 1 tahun),
+    // format langsung terisi varian itu.
+    const all = allPricelistVariants();
+    if (all.length === 1) return sendOrderFormat(ctx, all[0].label);
     pending.set('order:' + ctx.from.id, { type: 'order' });
     await ctx.reply(orderHelpText(), orderQtyMarkup());
     return ctx.reply(blankOrderFormat());
   }
+  if (data.startsWith('order:var:')) {
+    // Tombol Order per varian pricelist: format langsung terisi
+    // produk/varian/harga, pembeli tinggal isi nama + jumlah.
+    const [, , catIdxRaw, varIdxRaw, hash] = data.split(':');
+    const category = pricelistCategories()[parseInt(catIdxRaw, 10)];
+    const variant = category
+      ? parsePricelistVariants(category, state.pricelist[category])[parseInt(varIdxRaw, 10)]
+      : null;
+    if (!variant || variantHash(variant.label) !== hash) {
+      return ctx.reply('Pricelistnya baru berubah 🙏 Buka Pricelist lagi lalu tekan tombol Order variannya ya.', pricelistMarkup());
+    }
+    return sendOrderFormat(ctx, variant.label);
+  }
   if (data.startsWith('order:qty:')) {
     const qty = parseInt(data.slice('order:qty:'.length), 10);
     if (![1, 2, 3, 4, 5].includes(qty)) return;
-    pending.set('order:' + ctx.from.id, { type: 'order', data: { qty } });
-    await ctx.reply(orderHelpText(qty));
-    return ctx.reply(blankOrderFormat(qty));
+    const produk = pending.get('order:' + ctx.from.id)?.data?.produk || '';
+    return sendOrderFormat(ctx, produk, qty);
   }
   if (data.startsWith('order:process:') || data.startsWith('order:send:') || data.startsWith('order:done:') || data.startsWith('order:cancel:')) {
     if (!isOwner(ctx)) return ctx.reply('Tombol ini khusus admin.');
@@ -1109,42 +1353,50 @@ bot.on('callback_query', async (ctx) => {
 'Silakan bayar pakai QR DANA ini, lalu kirim bukti pembayaran ke bot/admin ya. Terima kasih!' }); } catch (e) { qrSent = false; } return ctx.reply(qrSent ? '🔄 Order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') ditandai Dalam Proses. QR pembayaran DANA sudah dikirim ke pembeli.' : '🔄 Order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') ditandai Dalam Proses, tapi QR DANA gagal dikirim ke pembeli. Cek/kirim manual ya.'); } if (action === 'send') {
       const auto = await trySendFromStock(ctx, order);
       if (auto.sent) {
-        return ctx.reply('✅ Barang order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') sudah dikirim otomatis dari stok bot ke pembeli.\nStok ' + auto.product.name + ' terhapus ' + auto.qty + ', sisa ' + auto.product.items.length + '. Order selesai.', stockMenuMarkup());
+        return ctx.reply('✅ Barang order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') sudah dikirim otomatis dari stok bot ke pembeli.\n🗃️ Stok ' + auto.product.name + ' terhapus ' + auto.qty + ', sisa ' + auto.product.items.length + '. Order selesai.', stockViewMarkup(auto.product));
       }
       pending.set(String(ctx.from.id), { type: 'orderSend', data: { orderId: id } });
+      const stockList = stockProducts().length
+        ? '\n\nStok di bot sekarang:\n' + stockProducts().map((p) => '• ' + p.name + ' — sisa ' + p.items.length).join('\n') + '\nCek/isi di Panel Owner › 🗃️ Stok Barang › pilih produknya.'
+        : '\n\nStok bot masih kosong. Isi dulu di Panel Owner › 🗃️ Stok Barang › ➕ Tambah Produk Stok Baru.';
       const why = auto.reason === 'kurang'
         ? '⚠️ Stok ' + auto.product.name + ' cuma sisa ' + auto.product.items.length + ', order butuh ' + order.jumlah + '.'
         : auto.reason === 'gagal'
           ? '⚠️ Bot gagal mengirim stok ke pembeli (stok sudah dibalikin, tidak hilang).'
-          : '⚠️ Stok kosong / tidak ada stok yang cocok buat produk ini di bot.';
-      return ctx.reply(why + '\n\nKirim manual saja: kirim teks account/produk buat order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') ke ' + order.nama + ' sekarang, atau foto, nanti bot teruskan ke pembeli.');
+          : auto.reason === 'kosong'
+            ? '⚠️ Stok ' + auto.product.name + ' lagi kosong (sisa 0).'
+            : '⚠️ Order "' + order.produk + '" tidak cocok ke stok mana pun di bot.';
+      return ctx.reply(why + stockList + '\n\nAtau kirim manual saja: kirim teks account/produk buat order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') ke ' + order.nama + ' sekarang, atau foto, nanti bot teruskan ke pembeli.');
     }
+    // Owner lagi tes sebagai pembeli: jangan kirim pesan yang sama 2x
+    // ke chat yang sama, cukup 1 pesan konfirmasi.
+    const ownerIsBuyer = String(order.buyerId) === String(ctx.from.id);
     if (action === 'done') {
       order.status = 'selesai';
       await saveState();
-      await bot.telegram.sendMessage(order.buyerId, '✅ Order #' + id + ' selesai. Terima kasih sudah order di BEAST STORE 🙏').catch(() => {});
-      return ctx.reply('✅ Order #' + id + ' selesai.');
+      if (!ownerIsBuyer) await bot.telegram.sendMessage(order.buyerId, '✅ Order #' + id + ' selesai. Terima kasih sudah order di BEAST STORE 🙏').catch(() => {});
+      return ctx.reply('✅ Order #' + id + ' selesai.' + (ownerIsBuyer ? '' : ' Pembeli sudah dikabari.'));
     }
     order.status = 'batal';
     await saveState();
-    await bot.telegram.sendMessage(order.buyerId, '🙏 Maaf, stok ga ada. Order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') dibatalkan.').catch(() => {});
-    return ctx.reply('❌ Order #' + id + ' dibatalkan, stok ga ada. Pembeli sudah dikabari.');
+    if (!ownerIsBuyer) await bot.telegram.sendMessage(order.buyerId, '🙏 Maaf, stok ga ada. Order #' + id + ' (' + order.produk + ' x' + order.jumlah + ') dibatalkan.').catch(() => {});
+    return ctx.reply('❌ Order #' + id + ' dibatalkan, stok ga ada.' + (ownerIsBuyer ? '' : ' Pembeli sudah dikabari.'));
   }
   if (data === 'call:admin') return callAdmin(ctx);
   if (!isOwner(ctx)) return;
-  if (data === 'own:menu') return ctx.reply('👑 PANEL OWNER BEAST STORE', ownerMarkup());
+  if (data === 'own:menu') return ctx.reply(ownerMenuText(), ownerMarkup());
   if (data === 'own:stock-menu') {
     return ctx.reply(stockMenuText(), stockMenuMarkup());
   }
   if (data === 'own:stock-add') {
     pending.set(String(ctx.from.id), { type: 'stockProduct' });
-    return ctx.reply('Tulis nama produk stoknya. Contoh: AM private 1 tahun\n\nPakai nama yang mirip tulisan pembeli pas order ya, biar bot bisa cocokkan.');
+    return ctx.reply('👑 Panel Owner › 🗃️ Stok Barang › ➕ Produk Baru\n\nTulis nama produk stoknya. Contoh: AM private 1 tahun\n\nKalau kamu tulis am / aligmation / alightmation saja, bot rapikan otomatis jadi AM private 1 tahun.');
   }
   if (data.startsWith('own:stock-addto:')) {
     const p = findStockProduct(data.slice('own:stock-addto:'.length));
     if (!p) return ctx.reply('Produk stoknya tidak ditemukan.', stockMenuMarkup());
     pending.set(String(ctx.from.id), { type: 'stockItems', data: { productId: p.id } });
-    return ctx.reply('Kirim account buat stok ' + p.name + ' sekarang.\n\nBanyak account sekaligus bisa langsung tempel, 1 baris 1 account format email | link, bot pisahkan otomatis:\n\nemail1 | link1\nemail2 | link2\n\nKalau 1 account banyak baris (email, password, link), pisahkan antar-account pakai baris ---.');
+    return ctx.reply('👑 Panel Owner › 🗃️ Stok Barang › 📦 ' + p.name + ' (sisa ' + p.items.length + ')\n\nKirim account buat stok ini sekarang.\n\nBanyak account sekaligus bisa langsung tempel, 1 baris 1 account format email | link, bot pisahkan otomatis:\n\nemail1 | link1\nemail2 | link2\n\nKalau 1 account banyak baris (email, password, link), pisahkan antar-account pakai baris ---.');
   }
   if (data.startsWith('own:stock-view:')) {
     const p = findStockProduct(data.slice('own:stock-view:'.length));
@@ -1157,7 +1409,7 @@ bot.on('callback_query', async (ctx) => {
     if (!p.items.length) return ctx.reply('Stok ' + p.name + ' sudah kosong.', stockViewMarkup(p));
     p.items.shift();
     await saveState();
-    return ctx.reply('🗑️ 1 stok ' + p.name + ' sudah dihapus. Sisa ' + p.items.length + '.', stockViewMarkup(p));
+    return ctx.reply('🗑️ 1 stok ' + p.name + ' sudah dihapus.\n🗃️ Sisa stok: ' + p.items.length + ' account.', stockViewMarkup(p));
   }
   if (data.startsWith('own:stock-del-all-yes:')) {
     const p = findStockProduct(data.slice('own:stock-del-all-yes:'.length));
@@ -1165,7 +1417,7 @@ bot.on('callback_query', async (ctx) => {
     const n = p.items.length;
     p.items = [];
     await saveState();
-    return ctx.reply('🗑️ Semua stok ' + p.name + ' (' + n + ') sudah dihapus.', stockMenuMarkup());
+    return ctx.reply('🗑️ Semua stok ' + p.name + ' (' + n + ') sudah dihapus. Sisa stok: 0.', stockViewMarkup(p));
   }
   if (data.startsWith('own:stock-del-all:')) {
     const p = findStockProduct(data.slice('own:stock-del-all:'.length));
@@ -1314,7 +1566,8 @@ bot.on('photo', async (ctx) => {
         } catch (e) { console.error('Gagal teruskan bukti pembayaran:', e?.message || e); }
       }
       if (!forwarded) return ctx.reply('🧾 Bukti pembayaran order #' + order.id + ' sudah diterima, tapi bot gagal meneruskannya ke admin. Tolong hubungi admin ya, jangan kirim pembayaran lagi.');
-      return ctx.reply(isOwner(ctx) ? '🧾 Bukti pembayaran order #' + order.id + ' sudah diterima.' : '🧾 Bukti pembayaran order #' + order.id + ' sudah diterima dan diteruskan ke admin. Admin lagi cek, sabar ya, jangan rush 🙏');
+      if (isOwner(ctx)) return; // foto bukti + tombolnya sudah jadi konfirmasi, jangan dobel
+      return ctx.reply('🧾 Bukti pembayaran order #' + order.id + ' sudah diterima dan diteruskan ke admin. Admin lagi cek, sabar ya, jangan rush 🙏');
     }
     if (adminId) {
       try {
@@ -1357,16 +1610,17 @@ bot.on('text', async (ctx) => {
       return ctx.reply('✅ Barang order #' + order.id + ' terkirim ke pembeli, order selesai.');
     }
     if (item.type === 'stockProduct') {
-      const name = text.slice(0, 60).trim();
+      const name = stockCanonicalName(text.slice(0, 60).trim());
       if (!name) return ctx.reply('Nama produknya kosong, tulis lagi ya. Contoh: AM private 1 tahun');
-      let p = stockProducts().find((x) => stockNorm(x.name) === stockNorm(name));
+      mergeDuplicateStock();
+      let p = stockProducts().find((x) => stockKey(x.name) === stockKey(name));
       if (!p) {
         p = { id: crypto.randomBytes(3).toString('hex'), name, items: [] };
         stockProducts().push(p);
         await saveState();
       }
       pending.set(String(ctx.from.id), { type: 'stockItems', data: { productId: p.id } });
-      return ctx.reply('Produk stok: ' + p.name + ' (sisa sekarang ' + p.items.length + ')\n\nSekarang kirim account-nya. Banyak account sekaligus bisa langsung tempel, 1 baris 1 account format email | link, bot pisahkan otomatis:\n\nemail1 | link1\nemail2 | link2\n\nKalau 1 account banyak baris (email, password, link), pisahkan antar-account pakai baris ---.');
+      return ctx.reply('👑 Panel Owner › 🗃️ Stok Barang › 📦 ' + p.name + ' (sisa sekarang ' + p.items.length + ')\n\nSekarang kirim account-nya. Banyak account sekaligus bisa langsung tempel, 1 baris 1 account format email | link, bot pisahkan otomatis:\n\nemail1 | link1\nemail2 | link2\n\nKalau 1 account banyak baris (email, password, link), pisahkan antar-account pakai baris ---.');
     }
     if (item.type === 'stockItems') {
       const p = findStockProduct(item.data?.productId);
@@ -1378,7 +1632,7 @@ bot.on('text', async (ctx) => {
         p.items.push({ id: crypto.randomBytes(3).toString('hex'), text: chunk.slice(0, 3000), addedAt: new Date().toISOString() });
       }
       await saveState();
-      return ctx.reply('✅ ' + items.length + ' stok ' + p.name + ' sudah masuk bot. Sisa stok sekarang ' + p.items.length + '.\n\nNanti pas order masuk dan kamu tekan 📦 Kirim Barang, bot kirim stok ini ke pembeli terus menghapusnya dari bot.', stockMenuMarkup());
+      return ctx.reply('✅ ' + items.length + ' stok ' + p.name + ' sudah masuk bot.\n🗃️ Sisa stok sekarang: ' + p.items.length + ' account.\n\nAksesnya di Panel Owner › 🗃️ Stok Barang › 📦 ' + p.name + '.\nNanti pas order masuk dan kamu tekan 📦 Kirim Barang, bot kirim stok ini ke pembeli terus menghapusnya dari bot.', stockViewMarkup(p));
     }
     if (item.type === 'welcomeText') {
       state.welcomeText = text;
@@ -1410,14 +1664,14 @@ bot.on('text', async (ctx) => {
       pending.delete('order:' + ctx.from.id);
       return ctx.reply('Order dibatalkan.', mainMarkup(ctx));
     }
-    return submitOrder(ctx, parseOrderFormat(text), orderPending.data?.qty);
+    return submitOrder(ctx, parseOrderFormat(text), orderPending.data?.qty, orderPending.data?.produk);
   }
   if (/^(admin|max|panggil admin|admin max)$/i.test(text)) return callAdmin(ctx);
 
   // Kata kunci produk: "capcut", "canva", "netflix", "yt", dst langsung keluar pricelistnya.
   if (text.length <= 30) {
     const product = await findProduct(text);
-    if (product) return ctx.reply(productText(product), mainMarkup(ctx));
+    if (product) return sendProductPricelist(ctx, product);
     const listItem = text.toLowerCase();
     if (LIST_ITEMS.includes(listItem)) return ctx.reply(listUnavailableText(listItem), askAdminMarkup());
   }
