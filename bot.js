@@ -893,14 +893,14 @@ bot.on('photo', async (ctx) => {
     return ctx.reply('🖼️ Foto welcome sudah diganti.', ownerMarkup());
   }
 
-  if (!isOwner(ctx) && isPrivate(ctx)) {
-    // Buyer payment proof: forward the photo to the admin DM.
+  if (isPrivate(ctx)) {
+    // Payment proof: buyer, or owner testing as buyer. Pending Kirim Barang/welcome/start above already returned, so they still take priority.
     const mine = state.orders.filter((o) => String(o.buyerId) === String(ctx.from.id));
     const order = mine.filter((o) => o.status === 'proses').at(-1) || mine.filter((o) => o.status === 'baru').at(-1);
     const fileId = ctx.message.photo.at(-1).file_id;
     const buyer = ctx.from.username ? '@' + ctx.from.username : (ctx.from.first_name || '-');
     const note = ctx.message.caption ? '\n\nCatatan pembeli: ' + ctx.message.caption.slice(0, 500) : '';
-    const adminId = adminChatId();
+    const adminId = isOwner(ctx) ? String(ctx.from.id) : adminChatId(); if (isOwner(ctx) && !order) return ctx.reply('📷 Fotonya sudah diterima, tapi kamu belum punya order aktif (baru/dalam proses).');
     if (order) {
       let forwarded = false;
       if (adminId) {
@@ -913,7 +913,7 @@ bot.on('photo', async (ctx) => {
         } catch (e) { console.error('Gagal teruskan bukti pembayaran:', e?.message || e); }
       }
       if (!forwarded) return ctx.reply('🧾 Bukti pembayaran order #' + order.id + ' sudah diterima, tapi bot gagal meneruskannya ke admin. Tolong hubungi admin ya, jangan kirim pembayaran lagi.');
-      return ctx.reply('🧾 Bukti pembayaran order #' + order.id + ' sudah diterima dan diteruskan ke admin. Admin lagi cek, sabar ya, jangan rush 🙏');
+      return ctx.reply(isOwner(ctx) ? '🧾 Bukti pembayaran order #' + order.id + ' sudah diterima.' : '🧾 Bukti pembayaran order #' + order.id + ' sudah diterima dan diteruskan ke admin. Admin lagi cek, sabar ya, jangan rush 🙏');
     }
     if (adminId) {
       try {
