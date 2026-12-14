@@ -131,6 +131,76 @@ function rememberGroup(ctx) {
   }
 }
 
+// ===== Auto-clean pesan bot (chat tidak penuh) =====
+// Pesan/menu bot terakhir di tiap chat diingat; saat bot mengirim pesan/menu
+// baru di chat yang sama, pesan bot sebelumnya dihapus otomatis.
+// Pesan penting TIDAK pernah dihapus dan tidak memicu penghapusan:
+// order masuk ke admin, bukti pembayaran, QR pembayaran, barang ke pembeli,
+// panggilan admin, dan tombol moderasi/order admin.
+// Kiriman langsung bot.telegram.sendMessage/sendPhoto (order ke admin, bukti
+// pembayaran, QR, barang) memang tidak lewat sini, jadi selalu aman.
+// Beberapa pesan dalam satu aksi (mis. bantuan order + format kosong) dianggap
+// satu batch: tidak saling menghapus, batch berikutnya yang menghapus semuanya.
+// Catatan: ingatan ini di memori proses; setelah bot restart, pesan lama yang
+// belum terhapus tidak teringat lagi (pesan baru berikutnya mulai bersih lagi).
+const lastBotMessages = new Map(); // chatId -> [messageId pesan bot yang boleh dihapus]
+
+function isImportantBotMessage(text, extra) {
+  const buttons = extra?.reply_markup?.inline_keyboard?.flat() || [];
+  if (buttons.some((b) => /^(mod:|order:(process|send|done|cancel):)/.test(b.callback_data || ''))) return true;
+  const t = String(text || '');
+  return /ORDER BARU #|BUKTI PEMBAYARAN|FOTO DARI PEMBELI|PANGGILAN ADMIN|order baru yang belum diteruskan|Order masuk terakhir|Bukti pembayaran order #|Order #[a-z0-9]+ (diterima|selesai|dibatalkan|statusnya|tidak ditemukan)|ditandai Dalam Proses|sudah dikirim otomatis dari stok|Kirim manual saja:|Barang order #|terkirim ke pembeli, order selesai|Gagal kirim (foto|barang) ke pembeli|dikeluarkan otomatis karena spam|dilarang spam promosi|Spam dari .* sudah dihapus|Pesan spam sudah dihapus|Sudah dikeluarkan dari grup|Sudah diban permanen|Ban sudah dicabut|Sudah dibisukan|Sudah bisa chat lagi|Orang itu admin grup|Pastikan bot admin/i.test(t);
+}
+
+async function trackCleanMessage(ctx, chatId, sent) {
+  if (!sent?.message_id) return sent;
+  const key = String(chatId);
+  if (!ctx.state.cleanBatchStarted) {
+    ctx.state.cleanBatchStarted = true;
+    const previous = lastBotMessages.get(key) || [];
+    lastBotMessages.set(key, []);
+    // Hapus pesan bot sebelumnya setelah pesan baru berhasil terkirim,
+    // supaya kalau kiriman baru gagal, pesan lama tidak ikut hilang.
+    await Promise.all(previous
+      .filter((id) => id !== sent.message_id)
+      .map((id) => bot.telegram.deleteMessage(chatId, id).catch(() => {})));
+  }
+  const current = lastBotMessages.get(key) || [];
+  current.push(sent.message_id);
+  lastBotMessages.set(key, current.slice(-10));
+  return sent;
+}
+
+// Kirim pesan menu ke chat lain (mis. Panel Owner ke DM saat /owner di grup)
+// dengan auto-clean yang sama di chat tujuan.
+async function sendCleanMessage(ctx, chatId, text, extra) {
+  const sent = await bot.telegram.sendMessage(chatId, text, extra);
+  if (isImportantBotMessage(text, extra)) return sent;
+  return trackCleanMessage(ctx, chatId, sent);
+}
+
+bot.use(async (ctx, next) => {
+  if (ctx.chat && typeof ctx.reply === 'function') {
+    ctx.state = ctx.state || {};
+    const originalReply = ctx.reply.bind(ctx);
+    const originalReplyWithPhoto = typeof ctx.replyWithPhoto === 'function' ? ctx.replyWithPhoto.bind(ctx) : null;
+    ctx.reply = async (text, extra) => {
+      const sent = await originalReply(text, extra);
+      if (isImportantBotMessage(text, extra)) return sent;
+      return trackCleanMessage(ctx, ctx.chat.id, sent);
+    };
+    if (originalReplyWithPhoto) {
+      ctx.replyWithPhoto = async (photo, extra) => {
+        const sent = await originalReplyWithPhoto(photo, extra);
+        if (isImportantBotMessage(extra?.caption, extra)) return sent;
+        return trackCleanMessage(ctx, ctx.chat.id, sent);
+      };
+    }
+  }
+  return next();
+});
+// ===== akhir auto-clean =====
+
 // ===== Anti-spam + moderasi grup (khusus owner) =====
 const spamHits = new Map(); // "chatId:userId" -> [timestamps]
 const spamWarned = new Set();
@@ -931,7 +1001,7 @@ bot.command(['admin', 'panggiladmin', 'max'], async (ctx) => {
 bot.command('owner', async (ctx) => {
   if (!isOwner(ctx)) return; // panel owner disembunyikan dari orang lain
   if (!isPrivate(ctx)) {
-    await bot.telegram.sendMessage(ctx.from.id, '👑 PANEL OWNER BEAST STORE', ownerMarkup()).catch(() => {});
+    await sendCleanMessage(ctx, ctx.from.id, '👑 PANEL OWNER BEAST STORE', ownerMarkup()).catch(() => {});
     return;
   }
   return ctx.reply('👑 PANEL OWNER BEAST STORE', ownerMarkup());
